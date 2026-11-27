@@ -1,0 +1,40 @@
+# CI: a cheap deterministic gate first; jobs that need a database will depend on it.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # an explicit bash runs with -eo pipefail; the implicit default is only -e
+
+jobs:
+  static:
+    name: typecheck · lint · unit · build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Actions are pinned to full commit SHAs: a tag can be moved to other code, a SHA cannot.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: yarn
+      # The runner's global yarn hands over to the release pinned in .yarn/releases (yarnPath).
+      - run: node --version && yarn --version
+      - run: yarn install --immutable
+      # First gate: deterministic and needs no infrastructure. tsx, Vite and Vitest strip types
+      # without checking them, so this is the only step that catches an error like TS2345.
+      - run: yarn typecheck
+      - run: yarn lint
+      - run: yarn test
+      - run: yarn build

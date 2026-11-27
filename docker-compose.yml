@@ -1,0 +1,24 @@
+name: zenith
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-postgres_local_only}"
+      POSTGRES_DB: zenith
+    # Log lock waits and slow statements: both matter when testing live migrations.
+    command: ["postgres", "-c", "log_lock_waits=on", "-c", "log_min_duration_statement=250"]
+    ports:
+      - "127.0.0.1:${PG_HOST_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d zenith"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata: {}

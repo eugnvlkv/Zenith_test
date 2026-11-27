@@ -1,0 +1,30 @@
+# dependencies and build output
+node_modules/
+# yarn: keep only the pinned release (.yarn/releases), not the install state or a local cache
+.yarn/*
+!.yarn/releases
+.pnp.*
+dist/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# test reports
+playwright-report/
+test-results/
+blob-report/
+
+# logs and OS files
+*.log
+.DS_Store
+
+# local environment (never committed; .env.example is the template)
+.env
+.env.*
+!.env.example
+
+# local scratch: notes and working files that never leave this machine
+.local/
+
+# documents are never part of the repository
+*.pdf
