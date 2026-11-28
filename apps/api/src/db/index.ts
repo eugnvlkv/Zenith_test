@@ -7,11 +7,27 @@ export interface Database {
   close(): Promise<void>;
 }
 
+/**
+ * node-postgres returns int8 (bigint) as a string, because a JS number cannot hold every int8 value.
+ * Money in cents fits easily in a safe integer: parse it to a number and refuse anything bigger rather
+ * than silently rounding it.
+ */
+export function parseInt8(value: string): number {
+  const n = Number(value);
+  if (!Number.isSafeInteger(n)) throw new RangeError(`int8 value ${value} is not a safe integer`);
+  return n;
+}
+
+// Per pool (pg's TypeOverrides), not by mutating the global pg.types registry.
+const types = new pg.TypeOverrides();
+types.setTypeParser(pg.types.builtins.INT8, parseInt8);
+
 export function createDatabase(
   cfg: DbConfig,
   logger: Logger,
 ): Database & { readonly pool: pg.Pool } {
   const pool = new pg.Pool({
+    types,
     connectionString: cfg.url,
     max: cfg.poolMax,
     application_name: "zenith-api",

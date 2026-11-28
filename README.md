@@ -25,10 +25,19 @@ Try it:
 ```bash
 curl -s localhost:3000/readyz                       # {"status":"ready"}
 curl -s localhost:3000/dev/personas                 # mock login: seeded demo subscribers
-TOKEN=$(yarn token --persona alice)                 # a subscriber token for Alice
-curl -s -H "Authorization: Bearer $TOKEN" localhost:3000/v1/anything   # 404: authenticated, no route yet
-curl -s localhost:3000/v1/anything                  # 401: no token
+
+# Part 1: the Acme merchant's paid orders, newest first
+MERCHANT=$(yarn token --role merchant --merchant a0000000-0000-4000-8000-000000000001)
+curl -s -H "Authorization: Bearer $MERCHANT" "localhost:3000/v1/orders?status=paid&limit=3"
+curl -s "localhost:3000/v1/orders"                  # 401: no token
 ```
+
+## Part 1 — the orders endpoint
+
+`GET /v1/orders?status=&limit=&cursor=` lists the authenticated merchant's orders, newest first, with
+keyset pagination. The brief's module is kept verbatim in the commit before the fix, so the diff shows
+exactly what changed. All ten issues (the brief's three and seven more), with their reproduced impact,
+fix and regression test: [docs/part1-bugfixes.md](docs/part1-bugfixes.md).
 
 ## Tests
 
