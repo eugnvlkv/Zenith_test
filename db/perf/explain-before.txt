@@ -1,0 +1,90 @@
+-- BEFORE: migrations 0001-0002 (only orders (merchant_id) as tenant index); 1,000,000 orders, merchant 1 owns 500,000; warm cache; role zenith_app with RLS
+postgres 17.12; indexes on orders: orders_merchant_id_idx, orders_pkey
+=== 1. first page, status = paid (GET /v1/orders?status=paid&limit=50) ===
+                                                          QUERY PLAN                                                          
+------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=62.691..64.909 rows=51 loops=1)
+   Buffers: shared hit=12436
+   InitPlan 1
+     ->  Result (actual time=0.003..0.003 rows=1 loops=1)
+   ->  Gather Merge (actual time=62.690..64.905 rows=51 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=12436
+         ->  Sort (actual time=60.297..60.300 rows=42 loops=3)
+               Sort Key: orders.created_at DESC, orders.id DESC
+               Sort Method: top-N heapsort  Memory: 36kB
+               Buffers: shared hit=12436
+               Worker 0:  Sort Method: top-N heapsort  Memory: 36kB
+               Worker 1:  Sort Method: top-N heapsort  Memory: 36kB
+               ->  Result (actual time=0.031..52.782 rows=100000 loops=3)
+                     One-Time Filter: ((InitPlan 1).col1 = 'c0000000-0000-4000-8000-000000000001'::uuid)
+                     Buffers: shared hit=12346
+                     ->  Parallel Seq Scan on orders (actual time=0.012..19.337 rows=100000 loops=3)
+                           Filter: ((merchant_id = 'c0000000-0000-4000-8000-000000000001'::uuid) AND (status = 'paid'::text))
+                           Rows Removed by Filter: 233333
+                           Buffers: shared hit=12346
+ Planning:
+   Buffers: shared hit=120
+ Planning Time: 0.386 ms
+ Execution Time: 64.985 ms
+(25 rows)
+
+=== 2. first page, all statuses (GET /v1/orders?limit=50) ===
+                                               QUERY PLAN                                                
+---------------------------------------------------------------------------------------------------------
+ Limit (actual time=83.784..86.745 rows=51 loops=1)
+   Buffers: shared hit=12436
+   InitPlan 1
+     ->  Result (actual time=0.004..0.005 rows=1 loops=1)
+   ->  Gather Merge (actual time=83.784..86.742 rows=51 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=12436
+         ->  Sort (actual time=81.803..81.805 rows=41 loops=3)
+               Sort Key: orders.created_at DESC, orders.id DESC
+               Sort Method: top-N heapsort  Memory: 36kB
+               Buffers: shared hit=12436
+               Worker 0:  Sort Method: top-N heapsort  Memory: 36kB
+               Worker 1:  Sort Method: top-N heapsort  Memory: 36kB
+               ->  Result (actual time=0.020..69.696 rows=166667 loops=3)
+                     One-Time Filter: ((InitPlan 1).col1 = 'c0000000-0000-4000-8000-000000000001'::uuid)
+                     Buffers: shared hit=12346
+                     ->  Parallel Seq Scan on orders (actual time=0.007..14.658 rows=166667 loops=3)
+                           Filter: (merchant_id = 'c0000000-0000-4000-8000-000000000001'::uuid)
+                           Rows Removed by Filter: 166667
+                           Buffers: shared hit=12346
+ Planning Time: 0.127 ms
+ Execution Time: 86.775 ms
+(23 rows)
+
+=== 3. a page deep in the history (cursor one year back), status = paid ===
+                                                                                                                              QUERY PLAN                                                                                                                               
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=39.193..42.140 rows=51 loops=1)
+   Buffers: shared hit=12378
+   InitPlan 1
+     ->  Result (actual time=0.004..0.005 rows=1 loops=1)
+   ->  Gather Merge (actual time=39.192..42.136 rows=51 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=12378
+         ->  Sort (actual time=36.743..36.746 rows=40 loops=3)
+               Sort Key: orders.created_at DESC, orders.id DESC
+               Sort Method: top-N heapsort  Memory: 36kB
+               Buffers: shared hit=12378
+               Worker 0:  Sort Method: top-N heapsort  Memory: 36kB
+               Worker 1:  Sort Method: top-N heapsort  Memory: 36kB
+               ->  Result (actual time=0.021..33.143 rows=49999 loops=3)
+                     One-Time Filter: ((InitPlan 1).col1 = 'c0000000-0000-4000-8000-000000000001'::uuid)
+                     Buffers: shared hit=12346
+                     ->  Parallel Seq Scan on orders (actual time=0.009..16.304 rows=49999 loops=3)
+                           Filter: ((merchant_id = 'c0000000-0000-4000-8000-000000000001'::uuid) AND (status = 'paid'::text) AND (ROW(created_at, id) < ROW('2025-11-28 10:55:39.141972+00'::timestamp with time zone, 'ffffffff-ffff-4fff-bfff-ffffffffffff'::uuid)))
+                           Rows Removed by Filter: 283334
+                           Buffers: shared hit=12346
+ Planning:
+   Buffers: shared hit=18
+ Planning Time: 0.199 ms
+ Execution Time: 42.189 ms
+(25 rows)
+

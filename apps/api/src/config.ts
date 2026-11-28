@@ -7,8 +7,9 @@ const Env = z
     LOG_LEVEL: z
       .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
       .default("info"),
-    // The owner connection for now; tenant isolation moves the API to a non-owner runtime role.
-    DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
+    // The runtime role (zenith_app): not the owner, subject to row-level security. The API never
+    // receives the owner's credentials (DATABASE_URL is for migrations and tooling only).
+    APP_DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
     DB_POOL_MAX: z.coerce.number().int().min(1).max(50).default(10),
     DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(5_000),
     DB_LOCK_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(2_000),
@@ -67,7 +68,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): A
     port: e.PORT,
     logLevel: e.LOG_LEVEL,
     db: {
-      url: e.DATABASE_URL,
+      url: e.APP_DATABASE_URL,
       poolMax: e.DB_POOL_MAX,
       statementTimeoutMs: e.DB_STATEMENT_TIMEOUT_MS,
       lockTimeoutMs: e.DB_LOCK_TIMEOUT_MS,

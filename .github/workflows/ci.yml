@@ -66,6 +66,9 @@ jobs:
     env:
       DATABASE_URL: postgres://ci:ci_throwaway_pw@localhost:5432/app_ci
       TEST_DATABASE_URL: postgres://ci:ci_throwaway_pw@localhost:5432/app_ci
+      # The runtime role the API uses (not the owner, subject to row-level security). Throwaway too.
+      APP_DATABASE_URL: postgres://zenith_app:app_throwaway_pw@localhost:5432/app_ci
+      TEST_APP_DATABASE_URL: postgres://zenith_app:app_throwaway_pw@localhost:5432/app_ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,6 +81,9 @@ jobs:
       # A separate, visible step, exactly as in a deploy. If it fails, the job stops here.
       - name: Apply migrations
         run: yarn db:migrate
+      # Migrations create zenith_app without a password; a deploy gives it one from its secret store.
+      - name: Let the runtime role log in
+        run: yarn db:app-role
       - name: Integration tests
         run: yarn test:integration
       - name: Postgres server log (on failure)

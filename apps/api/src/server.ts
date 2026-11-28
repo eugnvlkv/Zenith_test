@@ -1,6 +1,6 @@
 import { buildApp } from "./app";
 import { ConfigError, loadConfig, type AppConfig } from "./config";
-import { bindPool, createDatabase } from "./db";
+import { createDatabase } from "./db";
 import { createLogger } from "./logger";
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -18,7 +18,6 @@ function readConfig(): AppConfig {
 const config = readConfig();
 const logger = createLogger(config.logLevel);
 const db = createDatabase(config.db, logger);
-bindPool(db.pool); // the Part 1 orders module imports the pool directly
 const lifecycle = { draining: false };
 const app = buildApp({ config, logger, db, lifecycle });
 

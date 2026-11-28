@@ -11,7 +11,7 @@ export const TEST_JWT_SECRET = "test-only-jwt-secret-0123456789abcdef-0123456789
 export function testConfig(overrides: Record<string, string> = {}): AppConfig {
   return loadConfig({
     NODE_ENV: "test",
-    DATABASE_URL: "postgres://unused:unused@localhost:5432/unused",
+    APP_DATABASE_URL: "postgres://unused:unused@localhost:5432/unused",
     JWT_SECRET: TEST_JWT_SECRET,
     ENABLE_DEV_ROUTES: "true",
     ...overrides,
@@ -20,8 +20,13 @@ export function testConfig(overrides: Record<string, string> = {}): AppConfig {
 
 export const silentLogger = pino({ level: "silent" });
 
+/** Unit tests have no database: any data access fails loudly. */
 export function fakeDatabase(ping: () => Promise<void> = () => Promise.resolve()): Database {
-  return { ping, close: () => Promise.resolve() };
+  return {
+    ping,
+    close: () => Promise.resolve(),
+    withTenant: () => Promise.reject(new Error("no database in unit tests")),
+  };
 }
 
 export function testApp(deps: Partial<AppDeps> = {}) {

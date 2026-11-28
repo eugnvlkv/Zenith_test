@@ -99,7 +99,7 @@ describe("GET /v1/orders (Part 1, fixed)", () => {
   it("#4 turns a database error into a 500 and keeps serving", async () => {
     const merchant = await createMerchant(fixtures);
     const failure = Object.assign(new Error('relation "orders" does not exist'), { code: "42P01" });
-    vi.spyOn(ctx.db.pool, "query").mockRejectedValueOnce(failure);
+    vi.spyOn(ctx.db, "withTenant").mockRejectedValueOnce(failure);
 
     const failed = await list(merchant);
     expect(failed.status).toBe(500);

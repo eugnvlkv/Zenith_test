@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ConfigError, loadConfig } from "../../src/config";
 
 const minimal = {
-  DATABASE_URL: "postgres://user:pw@localhost:5432/zenith",
+  APP_DATABASE_URL: "postgres://user:pw@localhost:5432/zenith",
   JWT_SECRET: "a-local-secret-that-is-long-enough-1234",
 };
 
@@ -34,9 +34,9 @@ describe("loadConfig", () => {
     expect(message).not.toContain("short-secret");
   });
 
-  it("requires a postgres DATABASE_URL", () => {
-    expect(configError({ ...minimal, DATABASE_URL: "mysql://localhost/db" })).toContain(
-      "DATABASE_URL",
+  it("requires a postgres APP_DATABASE_URL", () => {
+    expect(configError({ ...minimal, APP_DATABASE_URL: "mysql://localhost/db" })).toContain(
+      "APP_DATABASE_URL",
     );
   });
 

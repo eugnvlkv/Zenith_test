@@ -91,9 +91,32 @@ cannot hold every int8 value. The pool parses int8 to a number and throws `Range
 - **Mutation check**: putting a single bug back into the fixed code makes its own test fail — removing
   the `merchant_id` predicate (#2), the role check (#5), the `ORDER BY` (#7) or the int8 parser (#8).
 
-## What still depends on discipline — and what comes next
+## From discipline to structure
 
-After this fix every query in the module is scoped, but nothing structural stops the next query in the
-codebase from forgetting `merchant_id`: the API still connects as the table owner. The tenant-isolation
-commit makes scoping non-optional: a non-owner runtime role, Postgres row-level security keyed on the
-merchant from the token, and one tenant-scoped data-access function as the only way to run a query.
+The fixes above scope every query in this module, but on their own nothing stops the next query in the
+codebase from forgetting `merchant_id` (issue 2) or building SQL from strings (issue 3). The
+tenant-isolation commit makes both structural:
+
+1. **Postgres enforces the tenant.** The API connects as `zenith_app`: not the table owner, no
+   superuser, no `BYPASSRLS`. Row-level security is enabled and forced on every tenant table and shows
+   only the rows of the merchant set for the current transaction. With no tenant set, a query sees no
+   rows and a write fails. See `db/migrations/0002_tenant_isolation.sql` and
+   `apps/api/tests/tenancy.int.test.ts`.
+2. **One way to reach the database.** `db.withTenant(principal, fn)` opens a transaction and sets the
+   tenant from the verified token with `set_config(..., true)`. The value lasts for that transaction
+   only, so a pooled connection never carries one merchant's tenant into the next request. It then runs
+   `fn` and commits or rolls back. The pool is not exported. See `apps/api/src/db/index.ts`,
+   `apps/api/tests/with-tenant.int.test.ts` and `apps/api/tests/unit/db-public-api.test.ts`.
+3. **Lint.** ESLint rejects a `query()` call whose SQL is a template literal with values or a string
+   concatenation, and any import of `pg` in the API outside `src/db`.
+
+The explicit `merchant_id = $1` stays in the query: it keeps the plan on the tenant index, while RLS
+still protects a query that forgets it.
+
+**Indexes (technical question Q3).** Keyset pagination (issue 7) is only as cheap as the index behind
+it. Migrations 0003–0005 add `(merchant_id, status, created_at DESC, id DESC)` and
+`(merchant_id, created_at DESC, id DESC)` with `CREATE INDEX CONCURRENTLY`, then drop the redundant
+`(merchant_id)` index. The measurement used 1,000,000 orders, 500,000 of them for one merchant. Before,
+the first page took a full table scan and a sort: 42–87 ms and about 12,400 buffers. After, the first page and
+a page one year deep both take an index scan that stops after 51 rows: 0.1–0.2 ms and 54–55 buffers. The
+plans and how to reproduce them are in [db/perf/](../db/perf/README.md).

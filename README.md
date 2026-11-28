@@ -39,6 +39,21 @@ keyset pagination. The brief's module is kept verbatim in the commit before the 
 exactly what changed. All ten issues (the brief's three and seven more), with their reproduced impact,
 fix and regression test: [docs/part1-bugfixes.md](docs/part1-bugfixes.md).
 
+## Tenant isolation
+
+Every merchant shares the same tables, so isolation is enforced by Postgres, not by each query:
+
+- The API connects with `APP_DATABASE_URL` as `zenith_app`: not the table owner, no superuser, no
+  `BYPASSRLS`. The owner connection (`DATABASE_URL`) is used only by migrations and the seed.
+- Row-level security on every tenant table shows only the rows of the merchant (or subscriber) set for
+  the current transaction. With nothing set, queries see no rows and writes fail.
+- `db.withTenant(principal, fn)` is the API's only way to reach the database: one transaction, tenant
+  from the verified token, set for that transaction only.
+- ESLint rejects SQL built from strings and any `pg` import outside `apps/api/src/db`.
+
+Details: [docs/part1-bugfixes.md](docs/part1-bugfixes.md#from-discipline-to-structure). The order list
+indexes (technical question Q3), measured on 1,000,000 orders: [db/perf/](db/perf/README.md).
+
 ## Tests
 
 ```bash
@@ -62,9 +77,10 @@ deploy, and a schema smoke test fails with the fix in its message when that step
 | `yarn test:integration`     | Integration tests against `TEST_DATABASE_URL`                                |
 | `yarn db:up` / `db:down`    | Starts / stops the local Postgres container                                  |
 | `yarn db:migrate`           | Applies pending migrations to `DATABASE_URL` (`--to NNNN` stops early)       |
+| `yarn db:app-role`          | Lets `zenith_app` log in with the password from `APP_DATABASE_URL`           |
 | `yarn db:seed`              | Replaces all tenant data with the deterministic seed                         |
-| `yarn db:reset`             | Local only: drops, recreates, migrates and seeds the dev database            |
-| `yarn db:test:prepare`      | Creates (if needed) and migrates the test database                           |
+| `yarn db:reset`             | Local only: drops, recreates, migrates, runs `db:app-role` and seeds         |
+| `yarn db:test:prepare`      | Creates (if needed) and migrates the test database, runs `db:app-role`       |
 | `yarn token`                | Prints a dev token: `--persona alice` or `--role merchant --merchant <uuid>` |
 
 ## Repository layout
@@ -75,6 +91,7 @@ packages/db/       migration runner, seed and database admin commands
 packages/shared/   DTO schemas on zod/mini, shared by the API and the web app
 db/migrations/     forward-only SQL migrations
 db/seed/           deterministic demo data
+db/perf/           index measurement on 1,000,000 orders (Q3)
 docker/            local Postgres init scripts
 ```
 
