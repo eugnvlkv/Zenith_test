@@ -1,4 +1,8 @@
-# CI: a cheap deterministic gate first; jobs that need a database will depend on it.
+# CI: a cheap deterministic gate first; jobs that need a database depend on it.
+#
+# The Postgres credentials below are NOT secrets, on purpose: the service database lives for one job,
+# listens only on the runner and holds test data. GitHub passes no secrets to workflows triggered from
+# forks (or by Dependabot), so a secret here would break exactly those pull requests.
 name: CI
 
 on:
@@ -38,3 +42,44 @@ jobs:
       - run: yarn lint
       - run: yarn test
       - run: yarn build
+
+  integration:
+    name: migrate · integration tests
+    needs: static # never spin up a database for code that does not even type-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci_throwaway_pw # not a secret, see the header
+          POSTGRES_DB: app_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d app_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    # One database for every step: the migration step and the tests can never point at different ones.
+    env:
+      DATABASE_URL: postgres://ci:ci_throwaway_pw@localhost:5432/app_ci
+      TEST_DATABASE_URL: postgres://ci:ci_throwaway_pw@localhost:5432/app_ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: yarn
+      - run: yarn install --immutable
+      # A separate, visible step, exactly as in a deploy. If it fails, the job stops here.
+      - name: Apply migrations
+        run: yarn db:migrate
+      - name: Integration tests
+        run: yarn test:integration
+      - name: Postgres server log (on failure)
+        if: ${{ failure() }}
+        run: docker logs --tail 200 "${{ job.services.postgres.id }}"

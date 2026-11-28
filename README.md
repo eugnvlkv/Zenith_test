@@ -16,28 +16,78 @@ expand/contract migration, tenant-scoped idempotent API, accessible React flow).
 
 ```bash
 yarn install
-cp .env.example .env
-yarn db:up        # Postgres 17 on 127.0.0.1:5432 with the databases zenith and zenith_test
-yarn typecheck && yarn lint && yarn test
-yarn db:down
+yarn setup          # .env from the template, Postgres 17 in Docker, dev DB migrated + seeded, test DB migrated
+yarn dev            # API on http://localhost:3000
 ```
+
+Try it:
+
+```bash
+curl -s localhost:3000/readyz                       # {"status":"ready"}
+curl -s localhost:3000/dev/personas                 # mock login: seeded demo subscribers
+TOKEN=$(yarn token --persona alice)                 # a subscriber token for Alice
+curl -s -H "Authorization: Bearer $TOKEN" localhost:3000/v1/anything   # 404: authenticated, no route yet
+curl -s localhost:3000/v1/anything                  # 401: no token
+```
+
+## Tests
+
+```bash
+yarn typecheck && yarn lint && yarn test             # static checks and unit tests, no database
+yarn db:test:prepare && yarn test:integration        # migrate the test database, then integration tests
+```
+
+Integration tests never migrate their database themselves: migrating is a separate step, as in a
+deploy, and a schema smoke test fails with the fix in its message when that step was skipped.
 
 ## Scripts
 
-| Script                   | What it does                                                |
-| ------------------------ | ----------------------------------------------------------- |
-| `yarn typecheck`         | `tsc` in every workspace — the first CI gate                |
-| `yarn lint`              | ESLint (type-aware) and a Prettier check                    |
-| `yarn format`            | Prettier write and ESLint autofix                           |
-| `yarn test`              | Unit tests (Vitest) in every workspace                      |
-| `yarn build`             | Builds every workspace that has a build step                |
-| `yarn test:integration`  | Integration tests against Postgres (added by later commits) |
-| `yarn db:up` / `db:down` | Starts / stops the local Postgres container                 |
+| Script                      | What it does                                                                 |
+| --------------------------- | ---------------------------------------------------------------------------- |
+| `yarn setup`                | First local run: `.env`, Postgres, dev database migrated and seeded, test DB |
+| `yarn dev`                  | API in watch mode                                                            |
+| `yarn build`                | Builds every workspace (the API into one ESM bundle)                         |
+| `yarn typecheck`            | `tsc` in every workspace — the first CI gate                                 |
+| `yarn lint` / `yarn format` | ESLint (type-aware) and Prettier: check / fix                                |
+| `yarn test`                 | Unit tests (Vitest), no database needed                                      |
+| `yarn test:integration`     | Integration tests against `TEST_DATABASE_URL`                                |
+| `yarn db:up` / `db:down`    | Starts / stops the local Postgres container                                  |
+| `yarn db:migrate`           | Applies pending migrations to `DATABASE_URL` (`--to NNNN` stops early)       |
+| `yarn db:seed`              | Replaces all tenant data with the deterministic seed                         |
+| `yarn db:reset`             | Local only: drops, recreates, migrates and seeds the dev database            |
+| `yarn db:test:prepare`      | Creates (if needed) and migrates the test database                           |
+| `yarn token`                | Prints a dev token: `--persona alice` or `--role merchant --merchant <uuid>` |
 
 ## Repository layout
 
 ```text
-apps/              API and web app (added by later commits)
+apps/api/          Express 5 API
+packages/db/       migration runner, seed and database admin commands
 packages/shared/   DTO schemas on zod/mini, shared by the API and the web app
+db/migrations/     forward-only SQL migrations
+db/seed/           deterministic demo data
 docker/            local Postgres init scripts
 ```
+
+## Assumptions
+
+- **Pre-feature schema.** The brief describes only the `orders` table. Migration `0001_baseline` models
+  a representative "v1 in production" schema (merchants, plans, subscribers, subscriptions, orders);
+  the cancellation feature changes it live on top of that. This assumption was confirmed with the
+  reviewers.
+- **Database.** Local Docker Postgres 17 for development and CI, with Supabase-compatible SQL; no hosted
+  Supabase project is required (also confirmed).
+
+## Honest mocks
+
+What is stubbed to save time, why, and what would ship next.
+
+- **Login.** There is no identity provider: tokens are minted locally, by `POST /dev/session` for the
+  seeded demo subscribers in `apps/api/src/dev/mock-personas.ts` and by the `yarn token` CLI. Token
+  verification is real (HS256 pinned, issuer, audience, expiry), and `/dev` is never mounted in
+  production (the config refuses to start). _Why:_ an identity provider is out of scope.
+  _Next:_ Supabase Auth / OIDC issues the tokens; the API verifies them against the provider's JWKS.
+- **Rate limiting** is not implemented yet. _Why:_ not required by the brief. _Next:_ per-IP and
+  per-principal limits backed by a shared store (Redis).
+- **No hosted deployment or database.** _Why:_ confirmed as optional by the reviewers. _Next:_ a staging
+  deploy with a hosted Supabase project.
