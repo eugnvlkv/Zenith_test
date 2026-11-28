@@ -7,7 +7,10 @@ export interface Database {
   close(): Promise<void>;
 }
 
-export function createDatabase(cfg: DbConfig, logger: Logger): Database {
+export function createDatabase(
+  cfg: DbConfig,
+  logger: Logger,
+): Database & { readonly pool: pg.Pool } {
   const pool = new pg.Pool({
     connectionString: cfg.url,
     max: cfg.poolMax,
@@ -25,6 +28,7 @@ export function createDatabase(cfg: DbConfig, logger: Logger): Database {
   });
 
   return {
+    pool,
     async ping() {
       await pool.query("SELECT 1");
     },
@@ -32,4 +36,15 @@ export function createDatabase(cfg: DbConfig, logger: Logger): Database {
       await pool.end();
     },
   };
+}
+
+/**
+ * Transitional export for the Part 1 orders module, which does `import { pool } from "../db"`.
+ * server.ts binds it at startup; ESM exports are live bindings, so that module sees the bound pool.
+ * It goes away when every query runs through the tenant-scoped data layer.
+ */
+export let pool: pg.Pool;
+
+export function bindPool(p: pg.Pool): void {
+  pool = p;
 }

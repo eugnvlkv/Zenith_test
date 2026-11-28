@@ -15,6 +15,8 @@ export default defineConfig(
     "test-results/",
     "blob-report/",
     ".local/",
+    // The Part 1 module, kept exactly as provided by the brief until the fix commit lints it again.
+    "apps/api/src/routes/orders.ts",
   ]),
   { linterOptions: { reportUnusedDisableDirectives: "error" } },
   js.configs.recommended,

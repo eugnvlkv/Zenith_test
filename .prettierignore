@@ -6,3 +6,5 @@ playwright-report
 test-results
 blob-report
 db/migrations
+# The Part 1 module, kept exactly as provided by the brief until the fix commit formats it again.
+apps/api/src/routes/orders.ts
