@@ -7,9 +7,12 @@ export interface MigrateOptions {
   dir: string;
   /** Stop after this version (inclusive), e.g. "0005". Tests use it to rebuild an older schema. */
   to?: string | undefined;
-  /** lock_timeout for transactional migrations: DDL must give up instead of queueing traffic behind it. */
+  /**
+   * lock_timeout for transactional migrations. While a DDL waits for its lock, the requests behind it
+   * wait too, so it must give up before they would: below the API's own lock_timeout (2 s).
+   */
   lockTimeout?: string;
-  /** Attempts per migration when it hits the lock timeout. */
+  /** Attempts per migration when it hits the lock timeout or a deadlock. */
   maxAttempts?: number;
   log?: (message: string) => void;
 }
@@ -19,7 +22,7 @@ const MIGRATION_LOCK_ID = 7_270_001;
 
 /** Applies pending migrations in order and returns the versions applied by this run. */
 export async function migrate(options: MigrateOptions): Promise<string[]> {
-  const { databaseUrl, dir, to, lockTimeout = "5s", maxAttempts = 5 } = options;
+  const { databaseUrl, dir, to, lockTimeout = "1s", maxAttempts = 5 } = options;
   const log = options.log ?? ((message: string) => console.log(message));
   const migrations = await loadMigrations(dir);
   // A typo such as `--to 2` would otherwise compare as a string and apply everything.
@@ -114,12 +117,14 @@ async function applyWithRetry(
       return;
     } catch (err) {
       // 55P03 lock_not_available: the DDL gave up waiting for its lock, which is what we want on a
-      // busy table. Back off and retry instead of failing the deploy on the first busy moment.
-      const retryable = migration.transactional && pgErrorCode(err) === "55P03";
+      // busy table. 40P01: Postgres chose it as a deadlock victim. Either way the whole migration rolled
+      // back, so back off and retry instead of failing the deploy on the first busy moment.
+      const code = pgErrorCode(err);
+      const retryable = migration.transactional && (code === "55P03" || code === "40P01");
       if (!retryable || attempt >= maxAttempts) throw err;
       const delayMs = 500 * 2 ** (attempt - 1);
       log(
-        `lock timeout on ${migration.file}, retry ${attempt}/${maxAttempts - 1} in ${delayMs} ms`,
+        `lock conflict (${code}) on ${migration.file}, retry ${attempt}/${maxAttempts - 1} in ${delayMs} ms`,
       );
       await sleep(delayMs);
     }

@@ -16,6 +16,8 @@
     "token": "yarn workspace @zenith/api token",
     "db:migrate": "yarn workspace @zenith/db db migrate",
     "db:app-role": "yarn workspace @zenith/db db app-role",
+    "db:backfill": "yarn workspace @zenith/db db backfill",
+    "db:parity": "yarn workspace @zenith/db db parity",
     "db:seed": "yarn workspace @zenith/db db seed",
     "db:reset": "yarn workspace @zenith/db db reset",
     "db:test:prepare": "yarn workspace @zenith/db db test-prepare",

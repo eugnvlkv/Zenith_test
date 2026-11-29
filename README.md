@@ -66,6 +66,12 @@ yarn db:test:prepare && yarn test:integration        # migrate the test database
 Integration tests never migrate their database themselves: migrating is a separate step, as in a
 deploy, and a schema smoke test fails with the fix in its message when that step was skipped.
 
+## Part 2 — the cancellation-save flow
+
+In progress. The schema change ships as a live expand/contract migration: the expand migrations
+(0006–0010), the backfill of legacy cancellations and the ordered steps are in
+[docs/part2-migrations.md](docs/part2-migrations.md).
+
 ## Verification and technical questions
 
 - [VERIFICATION.md](VERIFICATION.md): the part built most with an AI agent (the database and data-access
@@ -87,8 +93,10 @@ deploy, and a schema smoke test fails with the fix in its message when that step
 | `yarn db:up` / `db:down`    | Starts / stops the local Postgres container                                  |
 | `yarn db:migrate`           | Applies pending migrations to `DATABASE_URL` (`--to NNNN` stops early)       |
 | `yarn db:app-role`          | Lets `zenith_app` log in with the password from `APP_DATABASE_URL`           |
+| `yarn db:backfill`          | Copies v1 cancellations into `cancellation_attempts` (resumable)             |
+| `yarn db:parity`            | Checks that every v1 cancellation is recorded exactly once                   |
 | `yarn db:seed`              | Replaces all tenant data with the deterministic seed                         |
-| `yarn db:reset`             | Local only: drops, recreates, migrates, runs `db:app-role` and seeds         |
+| `yarn db:reset`             | Local only: drop, recreate, migrate, `db:app-role`, seed, backfill           |
 | `yarn db:test:prepare`      | Creates (if needed) and migrates the test database, runs `db:app-role`       |
 | `yarn token`                | Prints a dev token: `--persona alice` or `--role merchant --merchant <uuid>` |
 
