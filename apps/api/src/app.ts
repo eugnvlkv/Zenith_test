@@ -7,6 +7,7 @@ import { requestLogger, type Logger } from "./logger";
 import { errorHandler, notFound } from "./middleware/error";
 import { noStore } from "./middleware/no-store";
 import { devRouter } from "./routes/dev";
+import { cancellationRouter } from "./routes/cancellation";
 import { healthRouter } from "./routes/health";
 import { ordersRouter } from "./routes/orders";
 
@@ -36,6 +37,7 @@ export function buildApp(deps: AppDeps): Express {
   // Every /v1 route requires a verified token.
   const v1 = express.Router();
   v1.use(ordersRouter(deps)); // GET /v1/orders (Part 1)
+  v1.use(cancellationRouter(deps)); // the cancellation-save flow (Part 2)
   app.use("/v1", authenticate(deps.config.auth), express.json({ limit: "16kb" }), v1);
 
   if (deps.config.devRoutes && deps.config.nodeEnv !== "production") {

@@ -9,6 +9,10 @@ type LogLevel = "none" | "warn" | "error";
 export function toProblem(err: unknown): { problem: AppError; log: LogLevel } {
   if (err instanceof AppError) return { problem: err, log: err.status >= 500 ? "error" : "none" };
 
+  // Express's router could not decode a path parameter (bad percent-encoding, e.g. /cancellations/%E0):
+  // a malformed id is a 404, like an unknown one.
+  if (err instanceof URIError) return { problem: problems.notFound(), log: "none" };
+
   // zod/mini throws the core $ZodError, which is not an instance of the classic ZodError, so match the
   // shared base class. Only paths and messages are returned, never the submitted values.
   if (err instanceof z.core.$ZodError) {
@@ -46,14 +50,7 @@ export function toProblem(err: unknown): { problem: AppError; log: LogLevel } {
       };
     case "charset.unsupported":
     case "encoding.unsupported":
-      return {
-        problem: new AppError({
-          status: 415,
-          code: "unsupported-media-type",
-          title: "Unsupported Media Type",
-        }),
-        log: "none",
-      };
+      return { problem: problems.unsupportedMediaType(), log: "none" };
   }
 
   switch (pgErrorCode(err)) {

@@ -68,16 +68,53 @@ deploy, and a schema smoke test fails with the fix in its message when that step
 
 ## Part 2 — the cancellation-save flow
 
-In progress. The schema change ships as a live expand/contract migration: the expand migrations
-(0006–0010), the backfill of legacy cancellations and the ordered steps are in
+A subscriber who starts a cancellation is offered a pause, a smaller plan or a discount before
+confirming. The schema change ships as a live expand/contract migration; the ordered steps are in
 [docs/part2-migrations.md](docs/part2-migrations.md).
+
+### API
+
+Every route needs a subscriber token. The merchant and the subscriber come only from it; an id in the
+path is a lookup inside that scope, and a foreign, unknown or malformed id is the same `404`.
+
+| Route                                      | What it does                                                                                  |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `GET /v1/subscriptions/current`            | The subscription: plan, next charge, active discount, pause                                   |
+| `POST /v1/subscriptions/:id/cancellations` | Starts a cancellation: `201` with the eligible offers, or `200` with the attempt already open |
+| `GET /v1/cancellations/:id`                | The attempt and the subscription                                                              |
+| `GET /v1/cancellations/:id/offers`         | The eligible offers while the attempt is open, as computed when it started                    |
+| `POST /v1/cancellations/:id/accept`        | Accepts one of those offers: `{ "offer_id": … }`; needs an `Idempotency-Key`                  |
+| `POST /v1/cancellations/:id/confirm`       | Confirms the cancellation: `{ "reason_code"?, "reason_text"? }`; needs an `Idempotency-Key`   |
+
+- **The offers are a snapshot.** Eligibility (status, tenure, plan rank, redemption limit, a running
+  discount) and the previews (next charge, end of the discount, resume date, target plan) are computed
+  on the server when the attempt starts and stored with it. Accept takes only an offer from that
+  snapshot, with its terms. Under a row lock, on fresh data, it re-checks the money rules and that the
+  preview shown still holds (same plan, price, interval and period end); otherwise it answers
+  `409 offer-no-longer-eligible`.
+- **Idempotency.** The client sends one `Idempotency-Key` (a UUID) per user action and reuses it on
+  every retry. The key, a fingerprint of the request and the 2xx response are stored in the same
+  transaction as the effect: a retry gets the same response byte for byte with
+  `Idempotent-Replayed: true`, the same key with another request is a `422`. Commands of one
+  subscriber run one at a time; a duplicate that cannot get its turn within 2 s gets
+  `409 request-in-progress` with `Retry-After`. Whatever the keys, the database allows one discount per
+  attempt.
+- **Errors** are RFC 9457 problems with a stable `code`: `invalid-state-transition` (409, with
+  `current_status`), `attempt-expired` (409), `offer-not-presented` (422), `offer-no-longer-eligible`
+  (409, with `reason`), `subscription-not-cancellable` (409), `idempotency-key-required` and
+  `idempotency-key-invalid` (400), `idempotency-key-reused` (422), `unsupported-media-type` (415, a body
+  that is not JSON).
+- An open attempt expires after 24 hours; the next start replaces it.
+
+The business rules are pure functions with table tests (`apps/api/src/domain/cancellation`), and the
+flow runs end to end against Postgres as the runtime role in `apps/api/tests/cancellation.int.test.ts`,
+including ten parallel requests with one key and with different keys.
 
 ## Verification and technical questions
 
 - [VERIFICATION.md](VERIFICATION.md): the part built most with an AI agent (the database and data-access
   layer), what the agent produced, what I rejected or rewrote, and how it was proven before each commit.
-- [docs/technical-questions.md](docs/technical-questions.md): answers to Q3 and Q5 (Q6 follows with the
-  cancellation API).
+- [docs/technical-questions.md](docs/technical-questions.md): answers to Q3, Q5 and Q6.
 
 ## Scripts
 
@@ -134,3 +171,13 @@ What is stubbed to save time, why, and what would ship next.
   per-principal limits backed by a shared store (Redis).
 - **No hosted deployment or database.** _Why:_ confirmed as optional by the reviewers. _Next:_ a staging
   deploy with a hosted Supabase project.
+- **Billing.** Accepting an offer changes only our database: the discount is recorded, the plan or the
+  pause changes; nothing is charged and a downgrade is not prorated. _Why:_ no payment provider in
+  scope. _Next:_ an outbox row in the same transaction, sent to the provider with its own idempotency
+  key; provider webhooks deduplicated by event id; proration from the provider.
+- **No background jobs.** A pause does not resume by itself, an open attempt expires only when the next
+  start sees it, and stored idempotency keys are not purged. _Why:_ no job runner in scope. _Next:_
+  scheduled jobs for resuming pauses and for deleting keys past `expires_at`.
+- **v1 is simulated.** The pre-feature app does not exist: its writes are simulated in the
+  live-migration test, and its cancellations are in the seed. _Next:_ the same run against a snapshot
+  of the production schema with v1 deployed to staging.

@@ -55,6 +55,13 @@ export const problems = {
     new AppError({ status: 409, code, title: "Conflict", ...withDetail(detail) }),
   unprocessable: (code: string, detail?: string) =>
     new AppError({ status: 422, code, title: "Unprocessable Content", ...withDetail(detail) }),
+  unsupportedMediaType: () =>
+    new AppError({
+      status: 415,
+      code: "unsupported-media-type",
+      title: "Unsupported Media Type",
+      detail: "Send the request body as application/json.",
+    }),
   serviceUnavailable: (cause?: unknown) =>
     new AppError({
       status: 503,

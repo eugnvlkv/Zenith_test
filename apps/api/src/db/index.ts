@@ -18,7 +18,11 @@ export interface Tx<P extends Principal = Principal> {
 }
 
 export interface WithTenantOptions {
-  /** BEGIN READ ONLY: any write in the unit of work fails (25006). */
+  /**
+   * BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY: any write fails (25006), and every statement reads
+   * the same snapshot, so a response built from several queries is consistent. A read-only transaction
+   * never gets a serialization failure.
+   */
   readOnly?: boolean;
 }
 
@@ -101,7 +105,9 @@ export function createDatabase(cfg: DbConfig, logger: Logger): Database {
 
     const scope: Principal = principal;
     try {
-      await client.query(options.readOnly === true ? "BEGIN READ ONLY" : "BEGIN");
+      await client.query(
+        options.readOnly === true ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" : "BEGIN",
+      );
       await client.query(SET_TENANT, [
         scope.merchantId,
         scope.role === "subscriber" ? scope.subscriberId : "",

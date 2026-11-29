@@ -62,6 +62,14 @@ describe("problem+json responses", () => {
     expect(jsonBody(res)).toMatchObject({ code: "not-found" });
   });
 
+  it("answers a path parameter that cannot be decoded (bad percent-encoding) with 404", async () => {
+    const res = await request(failingApp(() => new URIError("Failed to decode param"))).get(
+      "/sync",
+    );
+    expect(res.status).toBe(404);
+    expect(jsonBody(res)).toMatchObject({ code: "not-found" });
+  });
+
   it("hides unexpected errors behind a generic 500", async () => {
     const res = await request(failingApp(() => new Error("SELECT secret FROM vault"))).get(
       "/async",

@@ -1,7 +1,7 @@
 # Technical questions
 
-Answers to three of the six optional questions: Q3 and Q5 here, Q6 together with the cancellation API
-it describes. Each answer links to the code, tests or measurements behind it.
+Answers to three of the six optional questions: Q3, Q5 and Q6. Each answer links to the code, tests
+or measurements behind it.
 
 ## Q3 — Indexing
 
@@ -102,3 +102,56 @@ Evidence: [auth.test.ts](../apps/api/tests/unit/auth.test.ts),
 - Limits here: with HS256 the verifying secret can also sign (next: an identity provider's JWKS, with
   the tenant claim set by the server); no revocation besides the 1-hour lifetime; the API does not
   refuse to start as a superuser.
+
+## Q6 — Idempotency
+
+_Make the "charge the discount" path safe under client retries and duplicate webhooks. What key do you
+use and where?_
+
+**Short answer.** One key per source of duplicates, each stored in the same database transaction as its
+effect, plus a constraint that holds even if every key fails. Client retries: an `Idempotency-Key`
+header, one UUID per user action, stored with a fingerprint of the request and the response, scoped to
+the merchant and the subscriber. Duplicate webhooks: the provider's event id. Our own retries towards
+the provider: a key derived from the attempt, `discount:<attempt_id>`. And `UNIQUE (source_attempt_id)`
+on `subscription_discounts`: one discount per cancellation attempt.
+
+**Client retries, as implemented** for accept and confirm, in one transaction:
+
+1. A transaction-level advisory lock for the subscriber: their commands run one at a time. A duplicate
+   waits, at most 2 s, then gets `409 request-in-progress` with `Retry-After`.
+2. Look up the key. The same fingerprint (method, route, attempt, validated body) returns the stored
+   response byte for byte, with `Idempotent-Replayed: true`; another request with the key is a `422`.
+3. Otherwise lock the subscription and the attempt, run the state machine, apply the effect and insert
+   the key with the 2xx response. An error rolls back the effect and the key together, so a retry runs
+   again.
+
+The key lives in Postgres, not in Redis, because it must commit atomically with the effect: with two
+stores, a crash between the writes either applies the discount twice or replays a response for an
+effect that never happened. A second tab with a new key is a no-op: the attempt accepts once under a
+row lock, and the database allows one discount per attempt.
+
+**Webhooks and the provider** (a design: billing is mocked here, there is no provider or webhook
+endpoint). The charge never runs inside the database transaction: the effect's transaction writes an
+outbox row, and a worker sends it with `discount:<attempt_id>` as the provider's idempotency key. An
+incoming webhook is verified, then recorded with `INSERT INTO processed_webhook_events (provider,
+event_id) … ON CONFLICT DO NOTHING` in the transaction that applies it; no row inserted means a
+duplicate, answered with 200 and nothing else. Handlers set state through allowed transitions instead of
+adding to it, so events arriving out of order are safe too.
+
+**Evidence in this repo.**
+[services/idempotent.ts](../apps/api/src/services/idempotent.ts) (`runIdempotent`),
+[repositories/idempotency.ts](../apps/api/src/repositories/idempotency.ts),
+[domain/cancellation/idempotency.ts](../apps/api/src/domain/cancellation/idempotency.ts); tests in
+[idempotency.test.ts](../apps/api/tests/unit/cancellation/idempotency.test.ts),
+[run-idempotent.test.ts](../apps/api/tests/unit/cancellation/run-idempotent.test.ts) (the protocol
+with an in-memory store: a replay runs nothing, a failure stores nothing) and
+[cancellation.int.test.ts](../apps/api/tests/cancellation.int.test.ts): a byte-for-byte replay, ten
+parallel requests with one key (one effect, nine replays) and with ten keys (still one discount), a
+reused key on another request (`422`).
+
+**Pitfalls.**
+
+- A key not scoped to the tenant could replay another customer's response.
+- Storing error responses would poison a key after a transient failure; only 2xx responses are stored.
+- A new key on every retry defeats the point: the key belongs to the user's action, not to the HTTP
+  attempt.
