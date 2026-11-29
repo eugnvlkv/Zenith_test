@@ -36,20 +36,22 @@ curl -s "localhost:3000/v1/orders"                  # 401: no token
 
 `GET /v1/orders?status=&limit=&cursor=` lists the authenticated merchant's orders, newest first, with
 keyset pagination. The brief's module is kept verbatim in the commit before the fix, so the diff shows
-exactly what changed. All ten issues (the brief's three and seven more), with their reproduced impact,
-fix and regression test: [docs/part1-bugfixes.md](docs/part1-bugfixes.md).
+exactly what changed. All ten issues (the brief's three and seven more), with their impact, fix and
+regression test: [docs/part1-bugfixes.md](docs/part1-bugfixes.md).
 
 ## Tenant isolation
 
 Every merchant shares the same tables, so isolation is enforced by Postgres, not by each query:
 
 - The API connects with `APP_DATABASE_URL` as `zenith_app`: not the table owner, no superuser, no
-  `BYPASSRLS`. The owner connection (`DATABASE_URL`) is used only by migrations and the seed.
+  `BYPASSRLS`. The owner connection (`DATABASE_URL`) is used only by the database tooling
+  (`yarn db:*`).
 - Row-level security on every tenant table shows only the rows of the merchant (or subscriber) set for
   the current transaction. With nothing set, queries see no rows and writes fail.
-- `db.withTenant(principal, fn)` is the API's only way to reach the database: one transaction, tenant
-  from the verified token, set for that transaction only.
-- ESLint rejects SQL built from strings and any `pg` import outside `apps/api/src/db`.
+- `db.withTenant(principal, fn)` is the API's only way to query data: one transaction, tenant from the
+  verified token, set for that transaction only. (The readiness check runs a fixed `SELECT 1`.)
+- ESLint rejects a `query()` call with SQL built inline from strings, and any `pg` import in
+  `apps/api/src` outside `src/db`.
 
 Details: [docs/part1-bugfixes.md](docs/part1-bugfixes.md#from-discipline-to-structure). The order list
 indexes (technical question Q3), measured on 1,000,000 orders: [db/perf/](db/perf/README.md).
@@ -64,6 +66,13 @@ yarn db:test:prepare && yarn test:integration        # migrate the test database
 Integration tests never migrate their database themselves: migrating is a separate step, as in a
 deploy, and a schema smoke test fails with the fix in its message when that step was skipped.
 
+## Verification and technical questions
+
+- [VERIFICATION.md](VERIFICATION.md): the part built most with an AI agent (the database and data-access
+  layer), what the agent produced, what I rejected or rewrote, and how it was proven before each commit.
+- [docs/technical-questions.md](docs/technical-questions.md): answers to Q3 and Q5 (Q6 follows with the
+  cancellation API).
+
 ## Scripts
 
 | Script                      | What it does                                                                 |
@@ -74,7 +83,7 @@ deploy, and a schema smoke test fails with the fix in its message when that step
 | `yarn typecheck`            | `tsc` in every workspace — the first CI gate                                 |
 | `yarn lint` / `yarn format` | ESLint (type-aware) and Prettier: check / fix                                |
 | `yarn test`                 | Unit tests (Vitest), no database needed                                      |
-| `yarn test:integration`     | Integration tests against `TEST_DATABASE_URL`                                |
+| `yarn test:integration`     | Integration tests on Postgres; API queries run as `zenith_app`               |
 | `yarn db:up` / `db:down`    | Starts / stops the local Postgres container                                  |
 | `yarn db:migrate`           | Applies pending migrations to `DATABASE_URL` (`--to NNNN` stops early)       |
 | `yarn db:app-role`          | Lets `zenith_app` log in with the password from `APP_DATABASE_URL`           |

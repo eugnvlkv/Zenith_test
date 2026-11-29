@@ -3,19 +3,21 @@
 The module from the brief is kept verbatim in history, in the commit right before the fix:
 
 ```bash
-git log --oneline -- apps/api/src/routes/orders.ts      # "add the Part 1 orders route exactly as provided", then the fix
-git show 6b96535:apps/api/src/routes/orders.ts          # the original
-git diff 6b96535 HEAD -- apps/api/src/routes/orders.ts  # exactly what the fix changed
+git log --oneline -- apps/api/src/routes/orders.ts         # newest first: withTenant move, the fix, the original
+git show 6b96535:apps/api/src/routes/orders.ts             # the original
+git diff 6b96535 f48d2fd -- apps/api/src/routes/orders.ts  # what the fix changed in the route
+git show --stat f48d2fd                                    # every file the fix touched
 ```
 
 ## The original
 
+<!-- prettier-ignore -->
 ```ts
 // GET /v1/orders?status=paid — list the CURRENT merchant's orders
 router.get("/orders", async (req, res) => {
   const status = req.query.status as string;
   const rows = pool.query(
-    "SELECT id, total_cents, status FROM orders WHERE status = '" + status + "'",
+    "SELECT id, total_cents, status FROM orders WHERE status = '" + status + "'"
   );
   res.json({ orders: rows });
 });
@@ -25,8 +27,10 @@ router.get("/orders", async (req, res) => {
 ## Summary
 
 Issues 1–3 are the three the brief announces; 4–10 were found on top. "Latent" means hidden behind
-issue 1: it appears as soon as someone adds only the missing `await`. Every impact below was reproduced
-on the original module against a throwaway database.
+issue 1: it appears as soon as someone adds only the missing `await`. On the original module, against a
+throwaway database, the impacts of issues 1–5 and the missing-status case of 6 were reproduced (the
+repeated-status SQL is derived from the code). Issues 7–9 show in responses only once the missing
+`await` is added, and 10 is hardening: for those, the tests pin the fixed behaviour.
 
 | #   | Issue                                 | Class                                          | What it caused                                                                                                                                      | Fix                                                               | Test |
 | --- | ------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ---- |
@@ -48,9 +52,10 @@ Promise (`{}`). Even awaited, the driver's result object carries metadata (`fiel
 `command`), so the route maps rows to `{ id, total_cents, status }` and returns `{ orders, next_cursor }`.
 
 **2 — tenant scope from the token only.** The merchant comes from the verified JWT (`req.auth`), never
-from the URL or the body; the query string rejects unknown keys, so even `?merchant_id=` is a 400. The
-next commit makes this structural: row-level security in Postgres, so a query that forgets the predicate
-returns nothing instead of another merchant's data.
+from the URL or the body; the query string rejects unknown keys, so even `?merchant_id=` is a 400. Since
+the tenant-isolation commit this is also structural: row-level security in Postgres, so a query that
+forgets the predicate still returns only the current merchant's rows, and nothing when no tenant is set
+(last section).
 
 **3 — parameterised SQL.** One static statement; every value travels as a `$n` parameter and can never
 become SQL. Why the injection could even drop a table: without parameters node-postgres uses the
@@ -67,8 +72,9 @@ internals (the details are in the log).
 (no token) / 403 (another role).
 
 **6 — strict input.** `status` must be one of `pending | paid | failed | refunded` (a repeated or empty
-value is a 400), `limit` is an integer 1–100, the cursor must be one we issued, and unknown keys are
-rejected. Without `status` the endpoint lists every status.
+value is a 400), `limit` is an integer 1–100, the cursor must be well-formed (it is opaque, not signed:
+a forged one can only move within the caller's own orders), and unknown keys are rejected. Without
+`status` the endpoint lists every status.
 
 **7 — ordered, bounded, paginated.** `ORDER BY created_at DESC, id DESC` (the id breaks ties) and keyset
 pagination: the next page is "rows after the last one I saw", which costs the same on page 1 and page
@@ -84,12 +90,15 @@ cannot hold every int8 value. The pool parses int8 to a number and throws `Range
 
 ## How the fixes are proven
 
-- **Reproduced on the original** (throwaway database): the outcomes in the table above.
+- **Reproduced on the original** (throwaway database): the outcomes of issues 1–5 and the missing-status
+  case of 6 in the table above, including the dropped table.
 - **One regression test per issue**: `apps/api/tests/orders.int.test.ts`, against a real Postgres. Run
   against the original module, **20 of 21 tests fail**; the one that passes is #10, because `no-store` is a
-  platform default set outside the module.
-- **Mutation check**: putting a single bug back into the fixed code makes its own test fail — removing
-  the `merchant_id` predicate (#2), the role check (#5), the `ORDER BY` (#7) or the int8 parser (#8).
+  platform default set outside the module. Several fail for one shared reason, the `{"orders":{}}` of
+  issue 1, which is why the mutation check below matters.
+- **Mutation check** (on the fix commit, before row-level security existed): putting a single bug back
+  into the fixed code makes its own test fail — removing the `merchant_id` predicate (#2) or the role
+  check (#5), sorting by `total_cents` instead of date (#7), or removing the int8 parser (#8).
 
 ## From discipline to structure
 
@@ -108,7 +117,8 @@ tenant-isolation commit makes both structural:
    `fn` and commits or rolls back. The pool is not exported. See `apps/api/src/db/index.ts`,
    `apps/api/tests/with-tenant.int.test.ts` and `apps/api/tests/unit/db-public-api.test.ts`.
 3. **Lint.** ESLint rejects a `query()` call whose SQL is a template literal with values or a string
-   concatenation, and any import of `pg` in the API outside `src/db`.
+   concatenation, and any import of `pg` in the API outside `src/db`. It only sees SQL built inside the
+   call, so it is a tripwire for the Part 1 pattern, not a proof.
 
 The explicit `merchant_id = $1` stays in the query: it keeps the plan on the tenant index, while RLS
 still protects a query that forgets it.
@@ -117,6 +127,6 @@ still protects a query that forgets it.
 it. Migrations 0003–0005 add `(merchant_id, status, created_at DESC, id DESC)` and
 `(merchant_id, created_at DESC, id DESC)` with `CREATE INDEX CONCURRENTLY`, then drop the redundant
 `(merchant_id)` index. The measurement used 1,000,000 orders, 500,000 of them for one merchant. Before,
-the first page took a full table scan and a sort: 42–87 ms and about 12,400 buffers. After, the first page and
-a page one year deep both take an index scan that stops after 51 rows: 0.1–0.2 ms and 54–55 buffers. The
-plans and how to reproduce them are in [db/perf/](../db/perf/README.md).
+every page took a full table scan and a sort: 42–87 ms and about 12,400 buffers. After, the first page
+and a page one year deep both take an index scan that stops after 51 rows: 0.1–0.2 ms and 54–55
+buffers. The plans and how to reproduce them are in [db/perf/](../db/perf/README.md).

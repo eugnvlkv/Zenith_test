@@ -1,3 +1,3 @@
 -- Runs once, on the first start of an empty data volume.
--- Roles and passwords are not created here: `npm run db:app-role` provisions them in every environment.
+-- No roles or passwords here: migration 0002 creates the runtime role, `yarn db:app-role` sets its password.
 CREATE DATABASE zenith_test;
