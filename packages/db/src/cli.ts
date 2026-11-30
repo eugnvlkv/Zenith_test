@@ -29,11 +29,6 @@ function integerOption(
   return n;
 }
 
-/** Seeded v1 cancellations live on subscription rows: move them, as the live migration does. */
-async function backfillSeededData(url: string): Promise<void> {
-  await backfillCancellationAttempts({ databaseUrl: url, restart: true, pauseMs: 0, log });
-}
-
 async function main(args: string[]): Promise<void> {
   const [command = "", ...rest] = args;
   switch (command) {
@@ -58,7 +53,6 @@ async function main(args: string[]): Promise<void> {
       const url = requireEnv("DATABASE_URL");
       assertLocalDatabase(url);
       await seed(url, SEED_DIR, log);
-      await backfillSeededData(url);
       return;
     }
     case "reset": {
@@ -70,7 +64,6 @@ async function main(args: string[]): Promise<void> {
       await migrate({ databaseUrl: url, dir: MIGRATIONS_DIR, log });
       await provisionAppRole(url, requireEnv("APP_DATABASE_URL"));
       await seed(url, SEED_DIR, log);
-      await backfillSeededData(url);
       return;
     }
     case "test-prepare": {

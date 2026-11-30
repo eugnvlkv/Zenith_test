@@ -26,6 +26,7 @@
     "@types/node": "26.6.10",
     "@types/pg": "8.23.1",
     "@types/supertest": "7.2.1",
+    "@zenith/db": "workspace:*",
     "esbuild": "0.28.2",
     "supertest": "7.3.2",
     "tsx": "4.23.15",

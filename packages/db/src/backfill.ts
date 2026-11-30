@@ -35,7 +35,11 @@ export interface ParityReport {
   missing: number;
   /** Cancellations recorded more than once. */
   duplicates: number;
-  /** Legacy rows whose reason differs from the subscription's cancel_reason. */
+  /**
+   * Attempts whose reason differs from the subscription's cancel_reason: a legacy attempt's text, or, when
+   * the subscription has a reason, an app attempt's text or code (up to 2000 characters, the cap of app
+   * reasons). Zero means no reason on a subscription row is missing from its attempt.
+   */
   reasonMismatch: number;
 }
 
@@ -99,14 +103,20 @@ const PARITY = `
        HAVING count(*) > 1) d)::int AS duplicates,
     (SELECT count(*) FROM cancellation_attempts a
        JOIN subscriptions s ON s.merchant_id = a.merchant_id AND s.id = a.subscription_id
-      WHERE a.source = 'legacy' AND s.status = 'canceled' AND a.resolved_at = s.canceled_at
-        AND a.reason_text IS DISTINCT FROM s.cancel_reason)::int AS reason_mismatch`;
+      WHERE s.status = 'canceled' AND a.status = 'canceled' AND a.resolved_at = s.canceled_at
+        AND CASE WHEN a.source = 'legacy'
+                 THEN a.reason_text IS DISTINCT FROM s.cancel_reason
+                 ELSE s.cancel_reason IS NOT NULL
+                      AND coalesce(a.reason_text, a.reason_code)
+                          IS DISTINCT FROM left(s.cancel_reason, 2000)
+            END)::int AS reason_mismatch`;
 
 /** Where the live migration stands: before the expand, in the transition, or finished by the contract. */
 export type TransitionState = "before-expand" | "in-transition" | "finished";
 
 const TRANSITION_STATE = `
-  SELECT to_regclass('public.backfill_progress') IS NOT NULL AS has_checkpoint,
+  SELECT to_regclass('public.cancellation_attempts') IS NOT NULL AS expanded,
+         to_regclass('public.backfill_progress') IS NOT NULL AS has_checkpoint,
          EXISTS (SELECT 1 FROM pg_attribute
                  WHERE attrelid = to_regclass('public.subscriptions') AND attname = 'cancel_reason'
                    AND NOT attisdropped) AS has_legacy_column`;
@@ -114,12 +124,20 @@ const TRANSITION_STATE = `
 const EXPAND_MISSING =
   "the expand migrations (0006–0010) are not applied to this database: run yarn db:migrate first";
 
+/**
+ * Finished means expanded (the attempts table exists) with the transition machinery gone. A database that
+ * was never migrated has neither the checkpoint nor the legacy column, and is before the expand.
+ */
 export async function transitionState(client: pg.ClientBase): Promise<TransitionState> {
-  const { rows } = await client.query<{ has_checkpoint: boolean; has_legacy_column: boolean }>(
-    TRANSITION_STATE,
-  );
-  if (rows[0]?.has_checkpoint === true) return "in-transition";
-  return rows[0]?.has_legacy_column === true ? "before-expand" : "finished";
+  const { rows } = await client.query<{
+    expanded: boolean;
+    has_checkpoint: boolean;
+    has_legacy_column: boolean;
+  }>(TRANSITION_STATE);
+  const row = rows[0];
+  if (row?.expanded !== true) return "before-expand";
+  if (row.has_checkpoint) return "in-transition";
+  return row.has_legacy_column ? "before-expand" : "finished";
 }
 
 /**
@@ -187,6 +205,9 @@ export async function parityReport(client: pg.ClientBase): Promise<ParityReport>
 export async function readParity(databaseUrl: string): Promise<ParityReport | undefined> {
   const client = await connect(databaseUrl, "zenith-parity");
   try {
+    // One statement that reads every canceled subscription, like the gate of 0011: the same time limit as
+    // the gate, not the 30 s of a backfill batch (a timeout here would read as "not clean").
+    await client.query("SET statement_timeout = '10min'");
     const state = await transitionState(client);
     if (state === "before-expand") throw new Error(EXPAND_MISSING);
     return state === "finished" ? undefined : await parityReport(client);

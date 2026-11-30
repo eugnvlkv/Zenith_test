@@ -27,26 +27,27 @@ INSERT INTO subscribers (id, merchant_id, email, name) VALUES
   ('b2000000-0000-4000-8000-000000000002', 'b0000000-0000-4000-8000-000000000001', 'yara@example.com', 'Yara');
 
 -- Alice: Pro, active for 400 days. Bob: Basic. Carol: Premium, past due. Frank: Pro, only 10 days old.
--- Dave, Erin and Yara were cancelled by the v1 app, which kept the reason on the subscription row.
+-- Dave, Erin and Yara were canceled by the v1 app. Their cancellations, with v1's reasons, are in
+-- 003_cancellation_history.sql, as the live migration left them.
 INSERT INTO subscriptions
-  (id, merchant_id, subscriber_id, plan_id, status, current_period_end, canceled_at, cancel_reason, created_at)
+  (id, merchant_id, subscriber_id, plan_id, status, current_period_end, canceled_at, created_at)
 VALUES
   ('a3000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000001', 'a2000000-0000-4000-8000-000000000001',
-   'a1000000-0000-4000-8000-000000000002', 'active', now() + interval '12 days', NULL, NULL, now() - interval '400 days'),
+   'a1000000-0000-4000-8000-000000000002', 'active', now() + interval '12 days', NULL, now() - interval '400 days'),
   ('a3000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-000000000001', 'a2000000-0000-4000-8000-000000000002',
-   'a1000000-0000-4000-8000-000000000001', 'active', now() + interval '20 days', NULL, NULL, now() - interval '200 days'),
+   'a1000000-0000-4000-8000-000000000001', 'active', now() + interval '20 days', NULL, now() - interval '200 days'),
   ('a3000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-000000000001', 'a2000000-0000-4000-8000-000000000003',
-   'a1000000-0000-4000-8000-000000000003', 'past_due', now() - interval '2 days', NULL, NULL, now() - interval '300 days'),
+   'a1000000-0000-4000-8000-000000000003', 'past_due', now() - interval '2 days', NULL, now() - interval '300 days'),
   ('a3000000-0000-4000-8000-000000000004', 'a0000000-0000-4000-8000-000000000001', 'a2000000-0000-4000-8000-000000000004',
-   'a1000000-0000-4000-8000-000000000002', 'canceled', now() - interval '25 days', now() - interval '30 days', 'too expensive', now() - interval '180 days'),
+   'a1000000-0000-4000-8000-000000000002', 'canceled', now() - interval '25 days', now() - interval '30 days', now() - interval '180 days'),
   ('a3000000-0000-4000-8000-000000000005', 'a0000000-0000-4000-8000-000000000001', 'a2000000-0000-4000-8000-000000000005',
-   'a1000000-0000-4000-8000-000000000001', 'canceled', now() - interval '55 days', now() - interval '60 days', NULL, now() - interval '120 days'),
+   'a1000000-0000-4000-8000-000000000001', 'canceled', now() - interval '55 days', now() - interval '60 days', now() - interval '120 days'),
   ('a3000000-0000-4000-8000-000000000006', 'a0000000-0000-4000-8000-000000000001', 'a2000000-0000-4000-8000-000000000006',
-   'a1000000-0000-4000-8000-000000000002', 'active', now() + interval '20 days', NULL, NULL, now() - interval '10 days'),
+   'a1000000-0000-4000-8000-000000000002', 'active', now() + interval '20 days', NULL, now() - interval '10 days'),
   ('b3000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000001', 'b2000000-0000-4000-8000-000000000001',
-   'b1000000-0000-4000-8000-000000000002', 'active', now() + interval '5 days', NULL, NULL, now() - interval '90 days'),
+   'b1000000-0000-4000-8000-000000000002', 'active', now() + interval '5 days', NULL, now() - interval '90 days'),
   ('b3000000-0000-4000-8000-000000000002', 'b0000000-0000-4000-8000-000000000001', 'b2000000-0000-4000-8000-000000000002',
-   'b1000000-0000-4000-8000-000000000001', 'canceled', now() - interval '10 days', now() - interval '15 days', 'moved away', now() - interval '150 days');
+   'b1000000-0000-4000-8000-000000000001', 'canceled', now() - interval '10 days', now() - interval '15 days', now() - interval '150 days');
 
 -- Orders: 200 for Acme, 100 for Globex. md5() gives a deterministic id; overlay() sets the version (4)
 -- and variant (8) digits so the ids are valid version-4 UUIDs.

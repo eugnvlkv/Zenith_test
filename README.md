@@ -226,26 +226,26 @@ location.reload();
 
 ## Scripts
 
-| Script                      | What it does                                                                 |
-| --------------------------- | ---------------------------------------------------------------------------- |
-| `yarn setup`                | First local run: `.env`, Postgres, dev database migrated and seeded, test DB |
-| `yarn dev`                  | API in watch mode                                                            |
-| `yarn dev:web`              | Web app on http://localhost:5173, signed in as the demo subscriber Alice     |
-| `yarn build`                | Builds every workspace (the API into one ESM bundle, the web app with Vite)  |
-| `yarn typecheck`            | `tsc` in every workspace — the first CI gate                                 |
-| `yarn lint` / `yarn format` | ESLint (type-aware) and Prettier: check / fix                                |
-| `yarn test`                 | Unit tests (Vitest), no database needed                                      |
-| `yarn test:integration`     | Integration tests on Postgres; API queries run as `zenith_app`               |
-| `yarn test:e2e`             | Playwright e2e test: builds and starts the API and the web app               |
-| `yarn db:up` / `db:down`    | Starts / stops the local Postgres container                                  |
-| `yarn db:migrate`           | Applies pending migrations to `DATABASE_URL` (`--to NNNN` stops early)       |
-| `yarn db:app-role`          | Lets `zenith_app` log in with the password from `APP_DATABASE_URL`           |
-| `yarn db:backfill`          | Copies v1 cancellations into `cancellation_attempts` (resumable)             |
-| `yarn db:parity`            | Checks that every v1 cancellation is recorded exactly once                   |
-| `yarn db:seed`              | Replaces all tenant data with the deterministic seed                         |
-| `yarn db:reset`             | Local only: drop, recreate, migrate, `db:app-role`, seed, backfill           |
-| `yarn db:test:prepare`      | Creates (if needed) and migrates the test database, runs `db:app-role`       |
-| `yarn token`                | Prints a dev token: `--persona alice` or `--role merchant --merchant <uuid>` |
+| Script                      | What it does                                                                                        |
+| --------------------------- | --------------------------------------------------------------------------------------------------- |
+| `yarn setup`                | First local run: `.env`, Postgres, dev database migrated and seeded, test DB                        |
+| `yarn dev`                  | API in watch mode                                                                                   |
+| `yarn dev:web`              | Web app on http://localhost:5173, signed in as the demo subscriber Alice                            |
+| `yarn build`                | Builds every workspace (the API into one ESM bundle, the web app with Vite)                         |
+| `yarn typecheck`            | `tsc` in every workspace — the first CI gate                                                        |
+| `yarn lint` / `yarn format` | ESLint (type-aware) and Prettier: check / fix                                                       |
+| `yarn test`                 | Unit tests (Vitest), no database needed                                                             |
+| `yarn test:integration`     | Integration tests on Postgres; API queries run as `zenith_app`                                      |
+| `yarn test:e2e`             | Playwright e2e test: builds and starts the API and the web app                                      |
+| `yarn db:up` / `db:down`    | Starts / stops the local Postgres container                                                         |
+| `yarn db:migrate`           | Applies pending migrations to `DATABASE_URL` (`--to NNNN` stops early)                              |
+| `yarn db:app-role`          | Lets `zenith_app` log in with the password from `APP_DATABASE_URL`                                  |
+| `yarn db:backfill`          | Copies v1 cancellations into `cancellation_attempts` (resumable); a no-op after the contract (0011) |
+| `yarn db:parity`            | Checks that every v1 cancellation is recorded exactly once; a no-op after the contract              |
+| `yarn db:seed`              | Replaces all tenant data with the deterministic seed; needs every migration (refuses before 0011)   |
+| `yarn db:reset`             | Local only: drop, recreate, migrate, `db:app-role`, seed                                            |
+| `yarn db:test:prepare`      | Creates (if needed) and migrates the test database, runs `db:app-role`                              |
+| `yarn token`                | Prints a dev token: `--persona alice` or `--role merchant --merchant <uuid>`                        |
 
 ## Repository layout
 
@@ -296,5 +296,6 @@ What is stubbed to save time, why, and what would ship next.
   start sees it, and stored idempotency keys are not purged. _Why:_ no job runner in scope. _Next:_
   scheduled jobs for resuming pauses and for deleting keys past `expires_at`.
 - **v1 is simulated.** The pre-feature app does not exist: its writes are simulated in the
-  live-migration test, and its cancellations are in the seed. _Next:_ the same run against a snapshot
-  of the production schema with v1 deployed to staging.
+  live-migration test, which runs every step through the contract (0011), and its cancellations are in the seed
+  as the backfill would leave them. _Next:_ the same run against a snapshot of the production schema
+  with v1 deployed to staging.

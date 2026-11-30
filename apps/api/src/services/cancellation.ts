@@ -384,18 +384,13 @@ export function createCancellationService(db: Database, clock: () => Date = () =
           if (step.kind === "reject") throw rejection(step.error, attempt, now);
           if (step.kind === "apply") {
             if (subscription.status === "canceled") throw problemsOf.subscriptionNotCancellable();
-            // The live-migration contract: the attempt first, then the subscription, with one timestamp
-            // for resolved_at and canceled_at, and the v2 marker (set by cancelSubscription).
+            // The attempt first, then the subscription, with one timestamp for resolved_at and
+            // canceled_at: the attempt is the record of the cancellation (see cancelSubscription).
             const reason = { code: body.reason_code ?? null, text: body.reason_text ?? null };
             if (!(await repo.resolveCanceled(tx, attemptId, reason, now))) {
               throw problemsOf.invalidStateTransition(attempt.status);
             }
-            const canceled = await repo.cancelSubscription(
-              tx,
-              subscription.id,
-              now,
-              reason.text ?? reason.code,
-            );
+            const canceled = await repo.cancelSubscription(tx, subscription.id, now);
             if (!canceled) throw problemsOf.subscriptionNotCancellable();
           }
           return { status: 200, body: await stateBody(tx, attemptId, subscription.id, now) };

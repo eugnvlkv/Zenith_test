@@ -382,7 +382,7 @@ describe("idempotency of accept and confirm", () => {
 });
 
 describe("POST /v1/cancellations/:id/confirm", () => {
-  it("cancels: the attempt first, the subscription with the same timestamp, no legacy copy", async () => {
+  it("cancels: the attempt first, the subscription with the same timestamp, one attempt row", async () => {
     const f = await flow();
     const { attempt } = await startAttempt(f);
     const key = randomUUID();
@@ -400,7 +400,7 @@ describe("POST /v1/cancellations/:id/confirm", () => {
 
     const { rows } = await owner.query(
       `SELECT a.reason_code, a.reason_text, a.resolved_at = s.canceled_at AS same_time,
-              s.status, s.cancel_reason,
+              s.status,
               (SELECT count(*)::int FROM cancellation_attempts x WHERE x.subscription_id = s.id) AS attempts
        FROM cancellation_attempts a JOIN subscriptions s ON s.id = a.subscription_id
        WHERE a.id = $1`,
@@ -412,8 +412,7 @@ describe("POST /v1/cancellations/:id/confirm", () => {
         reason_text: "pricey",
         same_time: true,
         status: "canceled",
-        cancel_reason: "pricey", // the transitional dual-write, removed by the contract step
-        attempts: 1, // the v2 marker kept the capture trigger out
+        attempts: 1,
       },
     ]);
 
@@ -604,7 +603,7 @@ describe("what the review asked to prove", () => {
     expect(retry.headers["idempotent-replayed"]).toBeUndefined();
   });
 
-  it("keeps the v1 capture trigger out by its marker: no reason copied onto v2's attempt", async () => {
+  it("stores only the code when the subscriber gives no text: the attempt is the only record", async () => {
     const f = await flow();
     const { attempt } = await startAttempt(f);
     expect((await confirm(f, attempt.id, { reason_code: "too_expensive" })).status).toBe(200);
@@ -612,7 +611,6 @@ describe("what the review asked to prove", () => {
       "SELECT reason_code, reason_text FROM cancellation_attempts WHERE id = $1",
       [attempt.id],
     );
-    // Without the marker, the trigger's guard would copy cancel_reason into reason_text.
     expect(rows).toEqual([{ reason_code: "too_expensive", reason_text: null }]);
   });
 

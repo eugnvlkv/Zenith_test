@@ -1,8 +1,12 @@
 // The live migration of the cancellation-save flow on a copy of "production v1": the schema of 0001–0005
 // with legacy cancellations, while v1 keeps writing between the steps. Sequential on purpose: every v1
 // write happens at a known point (before the expand, between expand and backfill, while the backfill is
-// paused, after it), so the test is deterministic. The tests share one scenario database and run in order.
+// paused, after it), so the test is deterministic. Then the contract: v3 ships first, the gate of 0011
+// refuses an unclean parity and changes nothing, the recovery, 0011 itself, and what is left after it.
+// The tests share one scenario database and run in order.
 import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDatabaseIfMissing, dropDatabase } from "../src/admin";
@@ -11,6 +15,7 @@ import {
   backfillCancellationAttempts,
   parityReport,
   readParity,
+  transitionState,
   type BackfillOptions,
 } from "../src/backfill";
 import { migrate } from "../src/migrate";
@@ -89,15 +94,92 @@ const ATTEMPTS_OF = `
 const COUNT_ATTEMPTS_OF =
   "SELECT count(*)::int AS n FROM cancellation_attempts WHERE subscription_id = $1";
 const CHECKPOINT = "SELECT last_id FROM backfill_progress WHERE job = $1";
-const SOME_LEGACY_ROWS =
-  "SELECT id FROM cancellation_attempts WHERE source = 'legacy' ORDER BY id LIMIT 3";
+// Legacy attempts picked by what they hold, so that each check is hit in the direction that loses data: a
+// reason on the subscription row that its attempt no longer carries.
+const LEGACY_WITH_REASON = `
+  SELECT a.id FROM cancellation_attempts a
+  JOIN subscriptions s ON s.merchant_id = a.merchant_id AND s.id = a.subscription_id
+  WHERE a.source = 'legacy' AND s.cancel_reason IS NOT NULL
+  ORDER BY s.cancel_reason LIMIT 2`;
+const LEGACY_WITHOUT_REASON = `
+  SELECT a.id FROM cancellation_attempts a
+  JOIN subscriptions s ON s.merchant_id = a.merchant_id AND s.id = a.subscription_id
+  WHERE a.source = 'legacy' AND s.cancel_reason IS NULL
+  ORDER BY s.id LIMIT 1`;
 const DELETE_ATTEMPT = "DELETE FROM cancellation_attempts WHERE id = $1";
 const INSERT_APP_TWIN = `
   INSERT INTO cancellation_attempts
     (merchant_id, subscription_id, subscriber_id, status, source, expires_at, resolved_at)
   SELECT merchant_id, subscription_id, subscriber_id, 'canceled', 'app', now(), resolved_at
   FROM cancellation_attempts WHERE id = $1`;
-const CHANGE_REASON = "UPDATE cancellation_attempts SET reason_text = 'changed' WHERE id = $1";
+const DROP_REASON = "UPDATE cancellation_attempts SET reason_text = NULL WHERE id = $1";
+// A legacy copy of an app attempt: the duplicate the runbook's repair is written for.
+const INSERT_LEGACY_TWIN = `
+  INSERT INTO cancellation_attempts
+    (merchant_id, subscription_id, subscriber_id, status, source, presented_offers, reason_text,
+     started_at, resolved_at)
+  SELECT a.merchant_id, a.subscription_id, a.subscriber_id, 'canceled', 'legacy', '[]'::jsonb,
+         s.cancel_reason, a.resolved_at, a.resolved_at
+  FROM cancellation_attempts a
+  JOIN subscriptions s ON s.merchant_id = a.merchant_id AND s.id = a.subscription_id
+  WHERE a.id = $1`;
+const V3_ATTEMPT =
+  "SELECT id FROM cancellation_attempts WHERE source = 'app' AND reason_code = 'missing_features'";
+const APP_WITH_V1_REASON =
+  "SELECT id FROM cancellation_attempts WHERE source = 'app' AND reason_text = 'edited by a v1 pod'";
+// The repairs of docs/part2-migrations.md, as written there.
+const REPAIR_DUPLICATES = `
+  DELETE FROM cancellation_attempts l USING cancellation_attempts a
+  WHERE l.source = 'legacy' AND a.source = 'app' AND l.status = 'canceled' AND a.status = 'canceled'
+    AND l.merchant_id = a.merchant_id AND l.subscription_id = a.subscription_id
+    AND l.resolved_at = a.resolved_at`;
+const REPAIR_REASONS = `
+  UPDATE cancellation_attempts a SET reason_text = s.cancel_reason
+  FROM (SELECT merchant_id, id, canceled_at, cancel_reason FROM subscriptions
+        WHERE status = 'canceled' FOR SHARE) s
+  WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.source = 'legacy'
+    AND a.resolved_at = s.canceled_at AND a.reason_text IS DISTINCT FROM s.cancel_reason`;
+const REPAIR_APP_REASONS = `
+  UPDATE cancellation_attempts a SET reason_text = left(s.cancel_reason, 2000)
+  FROM (SELECT merchant_id, id, canceled_at, cancel_reason FROM subscriptions
+        WHERE status = 'canceled' AND cancel_reason IS NOT NULL FOR SHARE) s
+  WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.source = 'app'
+    AND a.status = 'canceled' AND a.resolved_at = s.canceled_at
+    AND coalesce(a.reason_text, a.reason_code) IS DISTINCT FROM left(s.cancel_reason, 2000)`;
+// What the contract removes, and what it must keep.
+const LEGACY_MACHINERY = `
+  SELECT EXISTS (SELECT 1 FROM pg_attribute
+                 WHERE attrelid = 'subscriptions'::regclass AND attname = 'cancel_reason'
+                   AND NOT attisdropped) AS legacy_column,
+         EXISTS (SELECT 1 FROM pg_trigger
+                 WHERE tgname = 'subscriptions_capture_legacy_cancellation') AS capture_trigger,
+         to_regprocedure('capture_legacy_cancellation()') IS NOT NULL AS capture_function,
+         to_regclass('backfill_progress') IS NOT NULL AS checkpoint_table`;
+const ALL_THERE = {
+  legacy_column: true,
+  capture_trigger: true,
+  capture_function: true,
+  checkpoint_table: true,
+};
+const ALL_GONE = {
+  legacy_column: false,
+  capture_trigger: false,
+  capture_function: false,
+  checkpoint_table: false,
+};
+const APPLIED = "SELECT version FROM schema_migrations ORDER BY version";
+// Every cancellation with its reason: on the subscription row before the contract, on its attempt after it
+// (v1's free text on a legacy attempt; a v2 attempt's own text, or its code when it has no text).
+const REASONS_BEFORE = `
+  SELECT id, cancel_reason AS reason FROM subscriptions WHERE status = 'canceled' ORDER BY id`;
+const REASONS_AFTER = `
+  SELECT s.id, coalesce(a.reason_text, a.reason_code) AS reason
+  FROM subscriptions s
+  JOIN cancellation_attempts a
+    ON a.merchant_id = s.merchant_id AND a.subscription_id = s.id
+   AND a.status = 'canceled' AND a.resolved_at = s.canceled_at
+  WHERE s.status = 'canceled'
+  ORDER BY s.id`;
 
 // The tenant context the API sets for every transaction: a subscriber, or a merchant's staff.
 const SET_TENANT =
@@ -116,11 +198,21 @@ const V2_CONFIRM_ATTEMPT =
   "UPDATE cancellation_attempts SET status = 'canceled', reason_code = $2, resolved_at = now() WHERE id = $1";
 const V2_CANCEL_SUBSCRIPTION =
   "UPDATE subscriptions SET status = 'canceled', canceled_at = now(), cancel_reason = $2 WHERE id = $1";
+// v3, released before the contract (R3a): the same order as v2, without the marker and the dual-write, as
+// apps/api/src/repositories/cancellation.ts cancels.
+const V3_CANCEL_SUBSCRIPTION = `
+  UPDATE subscriptions SET status = 'canceled', canceled_at = now(), pause_resumes_at = NULL
+  WHERE id = $1 AND status <> 'canceled'`;
 
 interface Subscription {
   id: string;
   merchant_id: string;
   subscriber_id: string;
+}
+
+interface Reason {
+  id: string;
+  reason: string | null;
 }
 
 async function activeSubscriptions(count: number): Promise<Subscription[]> {
@@ -191,6 +283,46 @@ async function v2Confirm(sub: Subscription, reasonCode: string, v2Marker: boolea
   );
 }
 
+async function v3Confirm(sub: Subscription, reasonCode: string): Promise<void> {
+  await asTenant(sub, async (client) => {
+    const started = await client.query<{ id: string }>(V2_START_ATTEMPT, [
+      sub.merchant_id,
+      sub.id,
+      sub.subscriber_id,
+    ]);
+    await client.query(V2_CONFIRM_ATTEMPT, [started.rows[0]?.id, reasonCode]);
+    expect((await client.query(V3_CANCEL_SUBSCRIPTION, [sub.id])).rowCount).toBe(1);
+  });
+}
+
+const migrateAll = () => migrate({ databaseUrl: ownerUrl(), dir: MIGRATIONS_DIR, log: silent });
+
+async function legacyMachinery(): Promise<Record<string, boolean>[]> {
+  return (await owner().query<Record<string, boolean>>(LEGACY_MACHINERY)).rows;
+}
+
+/** 0011 refuses with these counts, and nothing has changed: the transition is still in place. */
+async function expectGateToRefuse(counts: string): Promise<void> {
+  await expect(migrateAll()).rejects.toThrow(
+    `contract gate failed: ${counts}. Nothing was changed`,
+  );
+  expect(await legacyMachinery()).toEqual([ALL_THERE]);
+  expect((await owner().query<{ version: string }>(APPLIED)).rows.at(-1)).toEqual({
+    version: "0010",
+  });
+  expect(await transitionState(owner())).toBe("in-transition");
+}
+
+async function ids(sql: string): Promise<string[]> {
+  return (await owner().query<{ id: string }>(sql)).rows.map((row) => row.id);
+}
+
+async function oneId(sql: string): Promise<string> {
+  const [id] = await ids(sql);
+  if (id === undefined) throw new Error("no such row in the scenario");
+  return id;
+}
+
 async function attemptsOf(
   sub: Subscription,
 ): Promise<{ source: string; reason_text: string | null }[]> {
@@ -222,13 +354,26 @@ describe("live migration: expand, backfill, switch", () => {
     await expect(backfill()).rejects.toThrow(/expand migrations/);
   });
 
+  it("refuses on a database that was never migrated, too", async () => {
+    const empty = onDatabase(requireEnv("TEST_DATABASE_URL"), `${database}_empty`);
+    await createDatabaseIfMissing(empty);
+    try {
+      await expect(readParity(empty)).rejects.toThrow(/expand migrations/);
+      await expect(
+        backfillCancellationAttempts({ databaseUrl: empty, log: silent }),
+      ).rejects.toThrow(/expand migrations/);
+    } finally {
+      await dropDatabase(empty);
+    }
+  });
+
   it("records every v1 cancellation exactly once, whenever and however v1 wrote it", async () => {
     const [s1, s2, s3, s4, s5, s6] = await activeSubscriptions(6);
     if (s1 === undefined || s2 === undefined || s3 === undefined) throw new Error("no fixtures");
     if (s4 === undefined || s5 === undefined || s6 === undefined) throw new Error("no fixtures");
 
     await v1Cancel(s1, "before the expand");
-    await migrate({ databaseUrl: ownerUrl(), dir: MIGRATIONS_DIR, log: silent }); // expand: 0006–0010
+    await migrate({ databaseUrl: ownerUrl(), dir: MIGRATIONS_DIR, to: "0010", log: silent }); // expand
 
     // v1 keeps working on the expanded schema; the capture trigger records its writes.
     await v1Cancel(s2, "during the transition");
@@ -319,13 +464,12 @@ describe("live migration: expand, backfill, switch", () => {
   it("reports a missing, a duplicated and a changed cancellation", async () => {
     await owner().query("BEGIN");
     try {
-      const rows = (await owner().query<{ id: string }>(SOME_LEGACY_ROWS)).rows;
-      const [a, b, c] = rows.map((row) => row.id);
-      if (a === undefined || b === undefined || c === undefined)
-        throw new Error("need 3 legacy rows");
-      await owner().query(DELETE_ATTEMPT, [a]);
-      await owner().query(INSERT_APP_TWIN, [b]);
-      await owner().query(CHANGE_REASON, [c]);
+      const [lost, gone] = await ids(LEGACY_WITH_REASON);
+      if (lost === undefined || gone === undefined)
+        throw new Error("need 2 legacy rows with a reason");
+      await owner().query(DELETE_ATTEMPT, [gone]);
+      await owner().query(INSERT_APP_TWIN, [await oneId(LEGACY_WITHOUT_REASON)]);
+      await owner().query(DROP_REASON, [lost]);
       expect(await parityReport(owner())).toEqual({ missing: 1, duplicates: 1, reasonMismatch: 1 });
     } finally {
       await owner().query("ROLLBACK");
@@ -335,5 +479,92 @@ describe("live migration: expand, backfill, switch", () => {
 
   it("fails loudly instead of reporting zeros for a role that does not bypass row-level security", async () => {
     await expect(readParity(appUrl())).rejects.toMatchObject({ code: "42501" });
+  });
+});
+
+describe("live migration: contract", () => {
+  it("ships v3 first (R3a): without the marker and the dual-write, its cancellations stay single", async () => {
+    const [sub] = await activeSubscriptions(1);
+    if (sub === undefined) throw new Error("no fixtures");
+    await v3Confirm(sub, "missing_features");
+    // The trigger still runs for v3's write; its guard finds v3's attempt and records nothing more.
+    expect(await attemptsOf(sub)).toEqual([{ source: "app", reason_text: null }]);
+    expect(await parityReport(owner())).toEqual(CLEAN);
+  });
+
+  it("runs its gate without row-level security: a role that does not bypass it gets an error, not zeros", async () => {
+    const contract = await readFile(join(MIGRATIONS_DIR, "0011_cancellation_contract.sql"), "utf8");
+    const client = await app().connect();
+    try {
+      await client.query("BEGIN");
+      // zenith_app is subject to row-level security, as a table owner without BYPASSRLS is under FORCE.
+      await expect(client.query(contract)).rejects.toThrow(/row-level security/);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+    expect(await legacyMachinery()).toEqual([ALL_THERE]);
+  });
+
+  it("refuses to contract while parity is not clean, and changes nothing", async () => {
+    // One problem at a time, each in the direction that loses data, so that each check of the gate has to
+    // fire on its own; after each, the recovery the gate's message asks for, as the runbook writes it.
+    await owner().query(DELETE_ATTEMPT, [await oneId(LEGACY_WITH_REASON)]); // a cancellation lost
+    await expectGateToRefuse("1 missing, 0 duplicated, 0 with another reason");
+    expect(await backfill({ restart: true })).toMatchObject({ done: true, inserted: 1 });
+
+    await owner().query(INSERT_LEGACY_TWIN, [await oneId(V3_ATTEMPT)]); // v3's cancellation, twice
+    await expectGateToRefuse("0 missing, 1 duplicated, 0 with another reason");
+    await owner().query(REPAIR_DUPLICATES);
+
+    await owner().query(DROP_REASON, [await oneId(LEGACY_WITH_REASON)]); // v1's reason lost
+    await expectGateToRefuse("0 missing, 0 duplicated, 1 with another reason");
+    await owner().query(REPAIR_REASONS);
+
+    // A reason a v1 instance wrote onto a v2 cancellation, missing from v2's attempt (say the trigger was
+    // down while the runbook's step 5 was rolled back).
+    await owner().query(DROP_REASON, [await oneId(APP_WITH_V1_REASON)]);
+    expect(await parityReport(owner())).toEqual({ missing: 0, duplicates: 0, reasonMismatch: 1 });
+    await expectGateToRefuse("0 missing, 0 duplicated, 1 with another reason");
+    await owner().query(REPAIR_APP_REASONS);
+
+    expect(await parityReport(owner())).toEqual(CLEAN);
+  });
+
+  it("contracts: the legacy machinery goes, and every cancellation keeps its reason", async () => {
+    const before = (await owner().query<Reason>(REASONS_BEFORE)).rows;
+    expect(before.filter((row) => row.reason !== null).length).toBeGreaterThan(20);
+
+    expect(await migrateAll()).toEqual(["0011"]);
+
+    expect(await legacyMachinery()).toEqual([ALL_GONE]);
+    expect(await transitionState(owner())).toBe("finished");
+    const after = (await owner().query<Reason>(REASONS_AFTER)).rows;
+    expect(after.map((row) => row.id)).toEqual(before.map((row) => row.id)); // each one, exactly once
+    const onAttempt = new Map(after.map((row) => [row.id, row.reason]));
+    expect(
+      before.filter((row) => row.reason !== null && onAttempt.get(row.id) !== row.reason),
+    ).toEqual([]);
+  });
+
+  it("after the contract: the tools report finished, v1 and v2 can no longer write, v3 can", async () => {
+    expect(await readParity(ownerUrl())).toBeUndefined();
+    const logged: string[] = [];
+    expect(await backfill({ log: (message) => logged.push(message) })).toMatchObject({
+      done: true,
+      batches: 0,
+    });
+    expect(logged).toEqual(["the legacy transition is finished: nothing to backfill"]);
+
+    const [v1Sub, v2Sub, v3Sub] = await activeSubscriptions(3);
+    if (v1Sub === undefined || v2Sub === undefined || v3Sub === undefined) {
+      throw new Error("no fixtures");
+    }
+    // Both still write the dropped column (42703 undefined_column): why they must be gone first.
+    await expect(v1Cancel(v1Sub, "too late")).rejects.toMatchObject({ code: "42703" });
+    await expect(v2Confirm(v2Sub, "other", true)).rejects.toMatchObject({ code: "42703" });
+    await v3Confirm(v3Sub, "other");
+    expect(await attemptsOf(v3Sub)).toEqual([{ source: "app", reason_text: null }]);
+    expect(await migrateAll()).toEqual([]);
   });
 });

@@ -5,6 +5,12 @@ import globals from "globals";
 import reactHooks from "eslint-plugin-react-hooks";
 import tseslint from "typescript-eslint";
 
+// The owner's database tooling (migrations, seed, backfill): the CLI and the tests use it, the API never.
+const OWNER_TOOLING = {
+  name: "@zenith/db",
+  message: "Owner-only database tooling (migrations, seed, backfill) never runs inside the API.",
+};
+
 const SQL_BUILT_FROM_STRINGS =
   "Do not build SQL from strings (the Part 1 injection bug): keep the SQL text constant and pass values as $1, $2, … parameters.";
 
@@ -81,9 +87,14 @@ export default defineConfig(
               message:
                 "Reach the database only through db.withTenant(): the pool is private to src/db.",
             },
+            OWNER_TOOLING,
           ],
         },
       ],
     },
+  },
+  {
+    files: ["apps/api/src/db/**/*.ts"],
+    rules: { "no-restricted-imports": ["error", OWNER_TOOLING] },
   },
 );

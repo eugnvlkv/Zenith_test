@@ -97,16 +97,13 @@ const CHANGE_PLAN = `
   WHERE merchant_id = $1 AND subscriber_id = $2 AND id = $3 AND plan_id = $4 AND status <> 'canceled'
   RETURNING id`;
 
-// cancel_reason: the transitional dual-write, so a rollback to v1 still sees the reason (removed by the
-// contract step, together with the column). A paused subscription that is canceled loses its resume date.
+// The reason lives on the attempt only: the contract step (0011) dropped v1's reason column. A paused
+// subscription that is canceled loses its resume date.
 const CANCEL_SUBSCRIPTION = `
   UPDATE subscriptions
-  SET status = 'canceled', canceled_at = $4, cancel_reason = $5, pause_resumes_at = NULL
+  SET status = 'canceled', canceled_at = $4, pause_resumes_at = NULL
   WHERE merchant_id = $1 AND subscriber_id = $2 AND id = $3 AND status <> 'canceled'
   RETURNING id`;
-
-// The live migration's marker: the capture trigger (0010) leaves this transaction's writes to v2.
-const MARK_V2_WRITER = "SELECT set_config('app.writer', 'cancellation_v2', true)";
 
 // --- catalog ----------------------------------------------------------------------------------------
 
@@ -379,20 +376,17 @@ export async function changePlan(
   return rows.length === 1;
 }
 
-/** v2's cancel: marks the transaction for the capture trigger, then writes the subscription. */
+/**
+ * Cancels the subscription at `canceledAt`, which must be the resolved_at of its attempt, written first. On
+ * a database that still has the 0010 capture trigger (release R3a, before 0011), the trigger's guard then
+ * recognizes the cancellation as the app's own and records nothing more.
+ */
 export async function cancelSubscription(
   tx: SubscriberTx,
   subscriptionId: string,
   canceledAt: Date,
-  cancelReason: string | null,
 ): Promise<boolean> {
-  await tx.query(MARK_V2_WRITER);
-  const rows = await tx.query(CANCEL_SUBSCRIPTION, [
-    ...scope(tx),
-    subscriptionId,
-    canceledAt,
-    cancelReason,
-  ]);
+  const rows = await tx.query(CANCEL_SUBSCRIPTION, [...scope(tx), subscriptionId, canceledAt]);
   return rows.length === 1;
 }
 
