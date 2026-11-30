@@ -505,6 +505,46 @@ describe("what the review asked to prove", () => {
     expect(rows).toEqual([{ status: "pending", plan_id: f.plans.basic }]);
   });
 
+  it("replaces an open attempt whose offers no longer hold, so a refused offer is not a dead end", async () => {
+    const f = await flow();
+    const first = await startAttempt(f);
+    await owner.query("UPDATE subscriptions SET plan_id = $2 WHERE id = $1", [
+      f.subscriptionId,
+      f.plans.basic,
+    ]);
+    expect((await accept(f, first.attempt.id, f.offers.discount)).status).toBe(409);
+
+    // Starting again closes the stale attempt and works the offers out on today's data.
+    const again = await start(f);
+    expect(again.status).toBe(201);
+    const second = StartCancellationResponse.parse(again.body);
+    expect(second.attempt.id).not.toBe(first.attempt.id);
+    expect(second.offers.find((o) => o.type === "discount")?.preview).toMatchObject({
+      next_charge_cents: 699, // Basic, 999 at 30 % off
+    });
+    expect(second.offers.some((o) => o.type === "downgrade")).toBe(false); // nothing below Basic
+    expect((await accept(f, second.attempt.id, f.offers.discount)).status).toBe(200);
+    const { rows } = await owner.query("SELECT status FROM cancellation_attempts WHERE id = $1", [
+      first.attempt.id,
+    ]);
+    expect(rows).toEqual([{ status: "expired" }]);
+  });
+
+  it("previews a downgrade with a running discount at the price it will charge", async () => {
+    const f = await flow();
+    const first = await startAttempt(f);
+    expect((await accept(f, first.attempt.id, f.offers.discount)).status).toBe(200);
+
+    const second = await startAttempt(f); // the first attempt is decided: a new one
+    const downgrade = second.offers.find((o) => o.type === "downgrade");
+    expect(downgrade?.preview).toMatchObject({ next_charge_cents: 699 }); // the 30 % carries over
+    const res = await accept(f, second.attempt.id, f.offers.downgrade);
+    expect(res.status).toBe(200);
+    const { subscription } = AttemptStateResponse.parse(res.body);
+    expect(subscription.plan.id).toBe(f.plans.basic);
+    expect(subscription.next_charge_cents).toBe(699); // what the preview promised
+  });
+
   it("accepts an offer id in any letter case", async () => {
     const f = await flow();
     const { attempt } = await startAttempt(f);

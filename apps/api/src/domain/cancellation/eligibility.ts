@@ -1,4 +1,10 @@
-import { addCyclesUTC, applyPercentOff, discountEndsAt, wholeDaysBetween } from "./calendar";
+import {
+  addCyclesUTC,
+  applyPercentOff,
+  discountEndsAt,
+  nextChargeCents,
+  wholeDaysBetween,
+} from "./calendar";
 import type {
   CatalogOffer,
   DiscountRecord,
@@ -139,7 +145,11 @@ export function recheckOffer(
         );
       case "downgrade": {
         const target = downgradeTarget(current, plans, offer.targetPlanId);
-        return target !== undefined && target.priceCents === offer.nextChargeCents;
+        return (
+          target !== undefined &&
+          nextChargeCents(target.priceCents, currentPeriodEnd, interval, discounts) ===
+            offer.nextChargeCents
+        );
       }
     }
   })();
@@ -237,7 +247,13 @@ function evaluate(
           ...shown,
           type: "downgrade",
           targetPlan: target,
-          nextChargeCents: target.priceCents,
+          // A discount that is still running carries over to the smaller plan.
+          nextChargeCents: nextChargeCents(
+            target.priceCents,
+            subscription.currentPeriodEnd,
+            subscription.interval,
+            ctx.discounts,
+          ),
         },
       };
     }

@@ -12,7 +12,7 @@ import type {
 } from "@zenith/shared";
 import type { SubscriberPrincipal } from "../auth/principal";
 import type { Database, Tx } from "../db";
-import { addCyclesUTC, applyPercentOff, discountEndsAt } from "../domain/cancellation/calendar";
+import { addCyclesUTC, discountEndsAt, nextChargeCents } from "../domain/cancellation/calendar";
 import {
   evaluateOffers,
   recheckOffer,
@@ -112,23 +112,21 @@ function toSummaryDto(summary: repo.SubscriptionSummaryRecord, now: Date): Subsc
   const { discount, plan } = summary;
   const endsAt = discount === null ? null : discountEndsAt(discount, plan.interval);
   const active = discount !== null && endsAt !== null && endsAt > now;
-  // The next charge happens at the end of the current period: discounted if the discount covers it.
-  const discounted =
-    discount !== null &&
-    endsAt !== null &&
-    discount.startsAt <= summary.currentPeriodEnd &&
-    summary.currentPeriodEnd < endsAt;
   const charges = summary.status !== "canceled" && summary.status !== "paused";
   return {
     id: summary.id,
     status: summary.status,
     plan: toPlanDto(plan),
     current_period_end: iso(summary.currentPeriodEnd),
-    next_charge_cents: !charges
-      ? null
-      : discounted
-        ? applyPercentOff(plan.priceCents, discount.percentOff)
-        : plan.priceCents,
+    // The next charge happens at the end of the current period: discounted if a discount covers it.
+    next_charge_cents: charges
+      ? nextChargeCents(
+          plan.priceCents,
+          summary.currentPeriodEnd,
+          plan.interval,
+          discount === null ? [] : [discount],
+        )
+      : null,
     // Only what still applies: a canceled subscription has no resume date and no running discount.
     pause_resumes_at: summary.status === "paused" ? isoOrNull(summary.pauseResumesAt) : null,
     canceled_at: isoOrNull(summary.canceledAt),
@@ -238,21 +236,34 @@ export function createCancellationService(db: Database, clock: () => Date = () =
           now,
         );
         if (plan.kind === "reject") throw problemsOf.subscriptionNotCancellable();
-        if (plan.kind === "reuse" && open !== undefined) {
+        const plans = await repo.loadPlans(tx);
+        const discounts = await repo.loadDiscounts(tx, subscription.id);
+        // The open attempt is reused only while every offer it shows still holds on today's data. After
+        // a change of plan, price or status, accept would refuse those offers (409) again and again
+        // until the attempt expired: such an attempt is closed and the offers are worked out afresh.
+        if (
+          plan.kind === "reuse" &&
+          open !== undefined &&
+          open.presentedOffers.every(
+            (offer) =>
+              recheckOffer(toPresentedOffer(offer), subscription, plans, discounts, now) === null,
+          )
+        ) {
           return {
             created: false,
             body: { attempt: toAttemptDto(open, now), offers: open.presentedOffers },
           };
         }
-        if (open !== undefined) await repo.expireAttempt(tx, open.id, now); // lazy expiry
+        // Lazy expiry, or an open attempt whose offers no longer hold.
+        if (open !== undefined) await repo.expireAttempt(tx, open.id, now);
 
         const { eligible } = evaluateOffers({
           now,
           subscription,
-          plans: await repo.loadPlans(tx),
+          plans,
           offers: await repo.loadActiveOffers(tx),
           redemptions: await repo.loadRedemptions(tx),
-          discounts: await repo.loadDiscounts(tx, subscription.id),
+          discounts,
         });
         // The snapshot: exactly what the subscriber is shown, and the only offers accept will take.
         const offers = eligible.map(toOfferDto);

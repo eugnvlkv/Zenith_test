@@ -52,6 +52,7 @@ export type CatalogOffer =
 export interface DiscountRecord {
   readonly startsAt: Date;
   readonly cycles: number;
+  readonly percentOff: number;
 }
 
 interface Shown {

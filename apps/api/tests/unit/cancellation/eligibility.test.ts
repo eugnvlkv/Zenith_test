@@ -162,11 +162,20 @@ describe("evaluateOffers", () => {
   );
 
   it("does not stack discounts: a running one blocks a new one until its last cycle ends", () => {
-    const running = { startsAt: new Date("2026-02-15T12:00:00.000Z"), cycles: 1 }; // ends Mar 15 12:00
+    const running = { startsAt: new Date("2026-02-15T12:00:00.000Z"), cycles: 1, percentOff: 20 }; // ends Mar 15 12:00
     expect(
       reasonOf(evaluate({ discounts: [running], now: new Date(NOW.getTime() - 1) }), "discount"),
     ).toBe("discount_already_active");
     expect(reasonOf(evaluate({ discounts: [running] }), "discount")).toBeUndefined(); // ends exactly now
+  });
+
+  it("previews a downgrade at what will be charged: a discount still running carries over", () => {
+    // 30 % off from the end of this period (Mar 31) for 3 cycles: it covers the next charge.
+    const running = { startsAt: new Date("2026-03-31T00:00:00.000Z"), cycles: 3, percentOff: 30 };
+    const proposal = evaluate({ discounts: [running] }).eligible.find(
+      (o) => o.type === "downgrade",
+    );
+    expect(proposal).toMatchObject({ targetPlan: basic, nextChargeCents: 699 }); // 999 at 30 % off
   });
 
   it("finds no smaller plan below the lowest one", () => {
@@ -207,7 +216,7 @@ describe("guardOffer (re-checked at accept time, under a lock)", () => {
   });
 
   it("catches a discount applied after the offers were shown", () => {
-    const applied = { startsAt: new Date("2026-03-31T00:00:00.000Z"), cycles: 3 };
+    const applied = { startsAt: new Date("2026-03-31T00:00:00.000Z"), cycles: 3, percentOff: 20 };
     expect(guardOffer("discount", subscription(), [applied], NOW)).toBe("discount_already_active");
   });
 });
@@ -317,6 +326,20 @@ describe("recheckOffer (at accept time, under the lock)", () => {
     );
     const renewed = subscription({ currentPeriodEnd: new Date("2026-04-30T00:00:00.000Z") });
     expect(recheckOffer(presented("pause"), renewed, PLANS, [], NOW)).toBe("state_changed");
+  });
+
+  it("re-checks a downgrade at the charge a running discount gives", () => {
+    const running = { startsAt: new Date("2026-03-31T00:00:00.000Z"), cycles: 3, percentOff: 30 };
+    const withDiscount: PresentedOffer = {
+      type: "downgrade",
+      targetPlanId: basic.id,
+      nextChargeCents: 699,
+    };
+    expect(recheckOffer(withDiscount, subscription(), PLANS, [running], NOW)).toBeNull();
+    // Shown before the discount was applied (999): accepting would now charge 699.
+    expect(recheckOffer(presented("downgrade"), subscription(), PLANS, [running], NOW)).toBe(
+      "state_changed",
+    );
   });
 
   it("refuses a discount whose next charge would differ (the plan's price changed)", () => {

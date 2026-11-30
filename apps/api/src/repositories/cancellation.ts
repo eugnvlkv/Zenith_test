@@ -126,7 +126,7 @@ const LOAD_REDEMPTIONS = `
   GROUP BY accepted_offer_id`;
 
 const LOAD_DISCOUNTS = `
-  SELECT starts_at, cycles FROM subscription_discounts
+  SELECT starts_at, cycles, percent_off FROM subscription_discounts
   WHERE merchant_id = $1 AND subscriber_id = $2 AND subscription_id = $3`;
 
 // The terms come from the attempt's snapshot. The composite FK ties the discount to this attempt, its
@@ -425,11 +425,15 @@ export async function loadDiscounts(
   tx: SubscriberTx,
   subscriptionId: string,
 ): Promise<DiscountRecord[]> {
-  const rows = await tx.query<{ starts_at: Date; cycles: number }>(LOAD_DISCOUNTS, [
-    ...scope(tx),
-    subscriptionId,
-  ]);
-  return rows.map((row) => ({ startsAt: row.starts_at, cycles: row.cycles }));
+  const rows = await tx.query<{ starts_at: Date; cycles: number; percent_off: number }>(
+    LOAD_DISCOUNTS,
+    [...scope(tx), subscriptionId],
+  );
+  return rows.map((row) => ({
+    startsAt: row.starts_at,
+    cycles: row.cycles,
+    percentOff: row.percent_off,
+  }));
 }
 
 export async function insertDiscount(

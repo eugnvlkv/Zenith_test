@@ -41,3 +41,20 @@ export const discountEndsAt = (discount: DiscountRecord, interval: BillingInterv
 /** Whole cents, rounded half-up: 1999 at 30 % off is 1399.3, so 1399. */
 export const applyPercentOff = (cents: number, percent: number): number =>
   Math.round((cents * (100 - percent)) / 100);
+
+/**
+ * The charge at the end of the current period (the next one): the price, less a discount whose cycles
+ * cover that date. One rule for the summary, the downgrade preview and the re-check at accept, so the
+ * price shown is the price charged.
+ */
+export function nextChargeCents(
+  priceCents: number,
+  periodEnd: Date,
+  interval: BillingInterval,
+  discounts: readonly DiscountRecord[],
+): number {
+  const covering = discounts.find(
+    (discount) => discount.startsAt <= periodEnd && periodEnd < discountEndsAt(discount, interval),
+  );
+  return covering === undefined ? priceCents : applyPercentOff(priceCents, covering.percentOff);
+}

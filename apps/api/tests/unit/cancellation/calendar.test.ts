@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addMonthsUTC,
   applyPercentOff,
+  nextChargeCents,
   wholeDaysBetween,
 } from "../../../src/domain/cancellation/calendar";
 
@@ -33,5 +34,27 @@ describe("applyPercentOff", () => {
     [1999, 100, 0],
   ])("%i cents at %i%% off = %i", (cents, percent, expected) => {
     expect(applyPercentOff(cents, percent)).toBe(expected);
+  });
+});
+
+describe("nextChargeCents", () => {
+  const periodEnd = new Date("2026-03-31T00:00:00.000Z");
+  const discount = (startsAt: string) => ({
+    startsAt: new Date(startsAt),
+    cycles: 3,
+    percentOff: 20,
+  });
+
+  it.each([
+    ["no discount", [], 2000],
+    ["a discount that starts at the period end", [discount("2026-03-31T00:00:00.000Z")], 1600],
+    [
+      "a discount whose last cycle ended at the period end",
+      [discount("2025-12-31T00:00:00.000Z")],
+      2000,
+    ],
+    ["a discount that starts after it", [discount("2026-04-30T00:00:00.000Z")], 2000],
+  ])("%s", (_name, discounts, expected) => {
+    expect(nextChargeCents(2000, periodEnd, "month", discounts)).toBe(expected);
   });
 });
