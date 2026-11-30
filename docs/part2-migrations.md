@@ -54,15 +54,16 @@ never changes a subscription's `subscriber_id`. The feature moves the reason and
 
 ## Commands
 
-```bash
-yarn db:migrate                            # expand: 0006–0010
-yarn db:backfill                           # logs scanned, inserted, rows/s and the cursor per batch
-yarn db:backfill --batch 500 --pause 200   # gentler on a busy database
-yarn db:backfill --restart                 # scan from the start again; recorded rows are skipped
-yarn db:parity                             # exit 1 unless every current cancellation is recorded once
-```
+| Command                                    | What it does                                                                |
+| ------------------------------------------ | --------------------------------------------------------------------------- |
+| `yarn db:migrate`                          | The expand: 0006–0010                                                       |
+| `yarn db:backfill`                         | Logs scanned, inserted, rows/s and the cursor per batch                     |
+| `yarn db:backfill --batch 500 --pause 200` | The same, gentler on a busy database                                        |
+| `yarn db:backfill --restart`               | Scans from the start again; recorded rows are skipped                       |
+| `yarn db:parity`                           | Exits 1 unless every current cancellation is recorded once, with its reason |
 
-Both commands refuse to run before the expand, and report "finished" after the contract.
+`yarn db:backfill` and `yarn db:parity` refuse to run before the expand, and report "finished" after
+the contract.
 
 Pre-flight:
 

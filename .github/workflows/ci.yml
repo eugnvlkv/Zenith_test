@@ -89,3 +89,59 @@ jobs:
       - name: Postgres server log (on failure)
         if: ${{ failure() }}
         run: docker logs --tail 200 "${{ job.services.postgres.id }}"
+
+  e2e:
+    name: e2e · Playwright + axe
+    needs: static
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci_throwaway_pw # not a secret, see the header
+          POSTGRES_DB: app_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d app_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgres://ci:ci_throwaway_pw@localhost:5432/app_ci
+      APP_DATABASE_URL: postgres://zenith_app:app_throwaway_pw@localhost:5432/app_ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: yarn
+      - run: yarn install --immutable
+      - name: Apply migrations
+        run: yarn db:migrate
+      - name: Let the runtime role log in
+        run: yarn db:app-role
+      # The test's fixture creates its subscriber under the seeded demo merchant.
+      - name: Seed the demo data
+        run: yarn db:seed
+      # Not cached: restoring the browser is about as slow as downloading it, and its OS packages
+      # cannot be cached anyway.
+      - name: Install Chromium
+        run: yarn playwright install --with-deps --only-shell chromium
+      # Playwright builds and starts the API and the web app (e2e/playwright.config.ts). The API's
+      # signing key lives for this job only, so it is generated here rather than stored anywhere.
+      - name: Playwright e2e
+        run: JWT_SECRET="$(openssl rand -hex 32)" yarn test:e2e
+      - name: Upload the report and traces (on failure)
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: |
+            e2e/playwright-report/
+            e2e/test-results/
+          retention-days: 14

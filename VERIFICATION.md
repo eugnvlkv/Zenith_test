@@ -184,10 +184,13 @@ passed the new step that lets the runtime role log in.
 ## Reproduce
 
 ```bash
-yarn install && yarn setup                  # Postgres 17 in Docker, migrated and seeded
-yarn typecheck && yarn lint && yarn test    # unit: 55 + 8 + 4
-yarn test:integration                       # integration: 36 + 7
+yarn install && yarn setup
+yarn typecheck && yarn lint && yarn test
+yarn test:integration
 ```
+
+`yarn setup` starts Postgres 17 in Docker, then migrates and seeds it. When this was written, there were
+55 + 8 + 4 unit tests and 36 + 7 integration tests; later commits add more.
 
 RLS by hand, after `yarn setup`. The first command prints `0|0|0`; the second prints the tenant id,
 then `200|1`:
@@ -203,15 +206,28 @@ docker compose exec -T postgres psql -U zenith_app -d zenith -qAt -c "BEGIN" \
 The index measurement: [db/perf/README.md](db/perf/README.md).
 
 The regression tests against the original module. The recorded run swapped the original file into the
-fix's working tree before the fix was committed. To repeat it, use a separate clone checked out at the
-fix commit, because later commits removed the pool the original imports. The clone reuses the same
-Postgres container and volume, so the tests get a throwaway database:
+fix's working tree before the fix was committed. To repeat it, run the block below from the repository
+root. It makes a separate clone next to it, checked out at the fix commit (later commits removed the
+pool the original imports), and leaves your checkout alone. The clone reuses the same Postgres container
+and volume, so the tests get a throwaway database, which the last line drops:
 
 ```bash
-git checkout f48d2fd && yarn install && cp .env.example .env && yarn db:up
-DB=postgres://postgres:postgres_local_only@localhost:5432/part1_proof
-TEST_DATABASE_URL=$DB yarn db:test:prepare
-git show 6b96535:apps/api/src/routes/orders.ts > apps/api/src/routes/orders.ts
-TEST_DATABASE_URL=$DB yarn workspace @zenith/api test:integration tests/orders.int.test.ts   # 20 failed, 1 passed
+(
+  set -e
+  git clone . ../zenith-part1-proof
+  cd ../zenith-part1-proof
+  git checkout f48d2fd
+  yarn install
+  cp .env.example .env
+  yarn db:up
+  export TEST_DATABASE_URL=postgres://postgres:postgres_local_only@localhost:5432/part1_proof
+  yarn db:test:prepare
+  git show 6b96535:apps/api/src/routes/orders.ts > apps/api/src/routes/orders.ts
+  yarn workspace @zenith/api test:integration tests/orders.int.test.ts
+)
 docker compose exec -T postgres dropdb -U postgres part1_proof
 ```
+
+Against the original module, that integration run ends with 20 failed and 1 passed. The parentheses and
+`set -e` keep the clone's steps together: if one fails (for example, `../zenith-part1-proof` already
+exists), the rest does not run in your checkout. Delete `../zenith-part1-proof` afterwards.

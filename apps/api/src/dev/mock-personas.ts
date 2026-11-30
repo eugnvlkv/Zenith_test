@@ -13,23 +13,24 @@ export interface Persona {
   subscriberId: string;
 }
 
-const ACME = "a0000000-0000-4000-8000-000000000001";
+/** Acme Coffee Club: the merchant of most personas, and of the subscribers the e2e fixture creates. */
+export const ACME_MERCHANT_ID = "a0000000-0000-4000-8000-000000000001";
 const GLOBEX = "b0000000-0000-4000-8000-000000000001";
 
 export const PERSONAS: Record<PersonaKey, Persona> = {
   alice: {
     label: "Alice · Acme Coffee Club · Pro, customer for 400 days",
-    merchantId: ACME,
+    merchantId: ACME_MERCHANT_ID,
     subscriberId: "a2000000-0000-4000-8000-000000000001",
   },
   bob: {
     label: "Bob · Acme Coffee Club · Basic",
-    merchantId: ACME,
+    merchantId: ACME_MERCHANT_ID,
     subscriberId: "a2000000-0000-4000-8000-000000000002",
   },
   frank: {
     label: "Frank · Acme Coffee Club · Pro, customer for 10 days",
-    merchantId: ACME,
+    merchantId: ACME_MERCHANT_ID,
     subscriberId: "a2000000-0000-4000-8000-000000000006",
   },
   xavier: {

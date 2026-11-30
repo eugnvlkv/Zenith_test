@@ -23,12 +23,16 @@ On a throwaway database next to the dev one (after `yarn setup`):
 ```bash
 PERF_URL=postgres://postgres:postgres_local_only@localhost:5432/zenith_perf
 docker compose exec -T postgres createdb -U postgres zenith_perf
-DATABASE_URL=$PERF_URL yarn db:migrate --to 0002                                    # schema before
+DATABASE_URL=$PERF_URL yarn db:migrate --to 0002
 docker compose exec -T postgres psql -U postgres -d zenith_perf -q < db/perf/seed-orders.sql
 docker compose exec -T postgres psql -U zenith_app -d zenith_perf -q < db/perf/orders-explain.sql
-DATABASE_URL=$PERF_URL yarn db:migrate                                               # 0003–0005
+docker compose exec -T postgres psql -U zenith_app -d zenith_perf -q < db/perf/orders-explain.sql
+DATABASE_URL=$PERF_URL yarn db:migrate
+docker compose exec -T postgres psql -U zenith_app -d zenith_perf -q < db/perf/orders-explain.sql
 docker compose exec -T postgres psql -U zenith_app -d zenith_perf -q < db/perf/orders-explain.sql
 docker compose exec -T postgres dropdb -U postgres zenith_perf
 ```
 
-Run each `EXPLAIN` twice and read the second run: the first one warms the cache.
+The first `db:migrate` stops at 0002, the schema before the order list indexes; the second applies the
+rest, including the indexes of 0003–0005. `orders-explain.sql` runs twice on each schema: read the
+second run of each pair, because the first one warms the cache.

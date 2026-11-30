@@ -1,12 +1,15 @@
 # Part 1 — the orders endpoint: bugs and fixes
 
-The module from the brief is kept verbatim in history, in the commit right before the fix:
+The module from the brief is kept verbatim in history, in the commit right before the fix. The
+commands below show, in order: the commits that touched the route (newest first: the withTenant move,
+the fix, the original), the original module, what the fix changed in the route, and every file the fix
+touched.
 
 ```bash
-git log --oneline -- apps/api/src/routes/orders.ts         # newest first: withTenant move, the fix, the original
-git show 6b96535:apps/api/src/routes/orders.ts             # the original
-git diff 6b96535 f48d2fd -- apps/api/src/routes/orders.ts  # what the fix changed in the route
-git show --stat f48d2fd                                    # every file the fix touched
+git log --oneline -- apps/api/src/routes/orders.ts
+git show 6b96535:apps/api/src/routes/orders.ts
+git diff 6b96535 f48d2fd -- apps/api/src/routes/orders.ts
+git show --stat f48d2fd
 ```
 
 ## The original

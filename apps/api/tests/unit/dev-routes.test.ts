@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import * as z from "zod";
 import { ConfigError } from "../../src/config";
 import { devRouter } from "../../src/routes/dev";
-import { jsonBody, testApp, testConfig } from "../helpers/app";
+import { fakeDatabase, jsonBody, testApp, testConfig } from "../helpers/app";
 
 describe("dev routes", () => {
   it("lists the demo personas", async () => {
@@ -52,6 +52,8 @@ describe("dev routes", () => {
       ...testConfig({ ENABLE_DEV_ROUTES: "false" }),
       nodeEnv: "production" as const,
     };
-    expect(() => devRouter({ config: production })).toThrow(/never be built in production/);
+    expect(() => devRouter({ config: production, db: fakeDatabase() })).toThrow(
+      /never be built in production/,
+    );
   });
 });

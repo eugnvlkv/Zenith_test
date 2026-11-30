@@ -2,6 +2,7 @@
 import js from "@eslint/js";
 import { defineConfig, globalIgnores } from "eslint/config";
 import globals from "globals";
+import reactHooks from "eslint-plugin-react-hooks";
 import tseslint from "typescript-eslint";
 
 const SQL_BUILT_FROM_STRINGS =
@@ -14,9 +15,9 @@ export default defineConfig(
     ".pnp.*",
     "**/dist/",
     "**/coverage/",
-    "playwright-report/",
-    "test-results/",
-    "blob-report/",
+    "**/playwright-report/",
+    "**/test-results/",
+    "**/blob-report/",
     ".local/",
   ]),
   { linterOptions: { reportUnusedDisableDirectives: "error" } },
@@ -37,6 +38,12 @@ export default defineConfig(
         { argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrorsIgnorePattern: "^_" },
       ],
     },
+  },
+  // The web app runs in the browser and follows the Rules of Hooks.
+  {
+    files: ["apps/web/**/*.{ts,tsx}"],
+    extends: [reactHooks.configs.flat.recommended],
+    languageOptions: { globals: globals.browser },
   },
   // Plain JS (config files) is linted without type information.
   { files: ["**/*.{js,mjs,cjs}"], extends: [tseslint.configs.disableTypeChecked] },

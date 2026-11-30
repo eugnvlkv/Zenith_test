@@ -16,20 +16,37 @@ expand/contract migration, tenant-scoped idempotent API, accessible React flow).
 
 ```bash
 yarn install
-yarn setup          # .env from the template, Postgres 17 in Docker, dev DB migrated + seeded, test DB migrated
-yarn dev            # API on http://localhost:3000
+yarn setup
+yarn dev
 ```
 
-Try it:
+`yarn setup` creates `.env` from the template, starts Postgres 17 in Docker, migrates and seeds the dev
+database and migrates the test database; running it again resets the dev database. `yarn dev` starts
+the API on http://localhost:3000. Then, in a second terminal:
 
 ```bash
-curl -s localhost:3000/readyz                       # {"status":"ready"}
-curl -s localhost:3000/dev/personas                 # mock login: seeded demo subscribers
+yarn dev:web
+```
 
-# Part 1: the Acme merchant's paid orders, newest first
+The web app runs on http://localhost:5173, signed in as the demo subscriber Alice: see
+[Try it in the browser](#try-it-in-the-browser). `yarn db:reset` puts the demo data back, for example
+after Alice has accepted an offer. If port 5173 is taken, `yarn dev:web --port 5174` runs the app on
+another port.
+
+Try the API. The readiness check answers `{"status":"ready"}`, and `/dev/personas` lists the seeded
+demo subscribers of the mock login:
+
+```bash
+curl -s localhost:3000/readyz
+curl -s localhost:3000/dev/personas
+```
+
+Part 1: the Acme merchant's paid orders, newest first, then a request without a token (`401`):
+
+```bash
 MERCHANT=$(yarn token --role merchant --merchant a0000000-0000-4000-8000-000000000001)
 curl -s -H "Authorization: Bearer $MERCHANT" "localhost:3000/v1/orders?status=paid&limit=3"
-curl -s "localhost:3000/v1/orders"                  # 401: no token
+curl -s "localhost:3000/v1/orders"
 ```
 
 ## Part 1 — the orders endpoint
@@ -59,12 +76,22 @@ indexes (technical question Q3), measured on 1,000,000 orders: [db/perf/](db/per
 ## Tests
 
 ```bash
-yarn typecheck && yarn lint && yarn test             # static checks and unit tests, no database
-yarn db:test:prepare && yarn test:integration        # migrate the test database, then integration tests
+yarn typecheck && yarn lint && yarn test
+yarn db:test:prepare && yarn test:integration
+yarn playwright install chromium
+yarn test:e2e
 ```
 
+1. Static checks and unit tests, no database.
+2. Migrates the test database, then runs the integration tests.
+3. Once: the browser for the e2e test.
+4. The Playwright test. It builds and starts the API and the web app itself; locally it reuses an API
+   already running on port 3000.
+
 Integration tests never migrate their database themselves: migrating is a separate step, as in a
-deploy, and a schema smoke test fails with the fix in its message when that step was skipped.
+deploy, and a schema smoke test fails with the fix in its message when that step was skipped. The e2e
+test runs against the seeded dev database and creates its own subscriber on every run (a dev-only
+fixture endpoint), so it can be repeated without a reset.
 
 ## Part 2 — the cancellation-save flow
 
@@ -104,11 +131,92 @@ path is a lookup inside that scope, and a foreign, unknown or malformed id is th
   (409, with `reason`), `subscription-not-cancellable` (409), `idempotency-key-required` and
   `idempotency-key-invalid` (400), `idempotency-key-reused` (422), `unsupported-media-type` (415, a body
   that is not JSON).
-- An open attempt expires after 24 hours; the next start replaces it.
+- An open attempt expires after 24 hours; the next start replaces it. A start also replaces an open
+  attempt whose offers no longer hold (the plan, the price or the status changed since it started), so
+  an offer refused with `409` is never offered again unchanged.
+- A downgrade's preview is the charge the server will take: a discount still running carries over to
+  the smaller plan.
 
 The business rules are pure functions with table tests (`apps/api/src/domain/cancellation`), and the
 flow runs end to end against Postgres as the runtime role in `apps/api/tests/cancellation.int.test.ts`,
 including ten parallel requests with one key and with different keys.
+
+### Web app
+
+React 19 + MUI 9 on Vite (`apps/web`). The subscriber sees their plan, starts a cancellation, gets the
+offers, and either accepts one or confirms with an optional reason.
+
+- **One state machine.** The flow is a pure reducer over one union of ten states
+  ([machine.ts](apps/web/src/features/cancellation/machine.ts)), not a set of flags. Every request is a
+  state of its own, and only the answer to that request (same request id) moves the flow on, so a
+  late answer or a double click changes nothing. A unit test runs every event through every state.
+- **Optimistic accept, rolled back on failure.** While an offer is being accepted, the summary already
+  shows its effect, built only from the server's preview (no money maths in the browser) and marked
+  `aria-busy`. The server's last answer is never edited, so on failure the flow returns to the offers
+  with exactly that state. "Try again" re-sends the same request with the same `Idempotency-Key`: if
+  the first one did commit, the API replays its answer. A cancellation is never shown before the
+  server confirms it, and leaving the flow ("Keep my subscription") re-reads the server, so a request
+  whose outcome is unknown never leaves a stale picture behind.
+- **Errors are values.** The API client never throws and checks every response against the shared
+  contract (fields it does not know yet are tolerated). A lost or busy request is retried as is; a
+  conflict or an unreadable answer re-reads the server; anything else is final.
+- **Accessibility.** The focus moves to each new screen's heading and never drops to the page: when the
+  control in use goes away (a request disables it, Keep, Dismiss), it moves to the heading on screen,
+  and after a failed accept that can be retried, back to the offer's button. One live region reads
+  progress out, errors are alerts, and the stepper marks the current step. Each offer button names its
+  action and has its terms as its description. Everything works with the keyboard alone, motion
+  follows the OS setting, and axe finds no WCAG 2.2 A/AA violation.
+- **Core Web Vital: INP**, measured with `web-vitals` (open the page with `?vitals-debug`: each reading
+  goes to the console). The e2e test prints it on every run.
+- **Bundle.** The steps of the flow are a separate chunk, fetched once the page is idle; `web-vitals`
+  loads only with the debug flag; MUI is imported per component; system fonts, no web fonts.
+
+#### Try it in the browser
+
+The dev server signs in as Alice. To act as another seeded subscriber, run this in the browser console
+of the app's tab, with `bob`, `frank`, `xavier`, or `alice` to come back:
+
+```js
+const { token } = await (
+  await fetch("/dev/session", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ persona: "bob" }),
+  })
+).json();
+sessionStorage.setItem("zenith.session", token);
+location.reload();
+```
+
+For a brand-new subscriber like Alice, so a scenario can be repeated without `yarn db:reset`, run this
+instead:
+
+```js
+const { token } = await (await fetch("/dev/fixtures/subscriber", { method: "POST" })).json();
+sessionStorage.setItem("zenith.session", token);
+location.reload();
+```
+
+| Subscriber | What a cancellation offers                                                 |
+| ---------- | -------------------------------------------------------------------------- |
+| Alice      | Pro, a customer for 400 days: 20% off ($16.00), a pause, Basic ($9.00)     |
+| Bob        | Basic: 20% off and a pause; there is no smaller plan                       |
+| Frank      | Pro, a customer for 10 days: a pause and Basic; no discount before 30 days |
+| Xavier     | Another merchant (Globex): its own offers, in euros                        |
+
+- **Accept an offer.** The summary shows its effect at once, marked "Applying...", then "You're all
+  set"; after a reload the summary still shows it. With DevTools → Network → 3G the optimistic step is
+  easy to see.
+- **A failure rolls back.** With the offers on screen, stop the API (`Ctrl+C` in the `yarn dev`
+  terminal) and accept one: the summary returns to the server's last answer and an alert offers "Try
+  again". Start the API again (`yarn dev`) and retry: the request carries the same `Idempotency-Key`.
+- **Two tabs.** Duplicate the tab and press "Cancel subscription" in both (the second start returns the
+  same attempt), then accept a different offer in each: the second gets a `409`, rolls back and offers
+  "Refresh".
+- **Cancel.** "No thanks, continue to cancel", a reason, "Confirm cancellation": nothing shows as
+  canceled before the server confirms it.
+- **Keyboard and screen reader.** The focus moves to each new screen's heading, and VoiceOver reads
+  each offer's terms with its button.
 
 ## Verification and technical questions
 
@@ -122,11 +230,13 @@ including ten parallel requests with one key and with different keys.
 | --------------------------- | ---------------------------------------------------------------------------- |
 | `yarn setup`                | First local run: `.env`, Postgres, dev database migrated and seeded, test DB |
 | `yarn dev`                  | API in watch mode                                                            |
-| `yarn build`                | Builds every workspace (the API into one ESM bundle)                         |
+| `yarn dev:web`              | Web app on http://localhost:5173, signed in as the demo subscriber Alice     |
+| `yarn build`                | Builds every workspace (the API into one ESM bundle, the web app with Vite)  |
 | `yarn typecheck`            | `tsc` in every workspace — the first CI gate                                 |
 | `yarn lint` / `yarn format` | ESLint (type-aware) and Prettier: check / fix                                |
 | `yarn test`                 | Unit tests (Vitest), no database needed                                      |
 | `yarn test:integration`     | Integration tests on Postgres; API queries run as `zenith_app`               |
+| `yarn test:e2e`             | Playwright e2e test: builds and starts the API and the web app               |
 | `yarn db:up` / `db:down`    | Starts / stops the local Postgres container                                  |
 | `yarn db:migrate`           | Applies pending migrations to `DATABASE_URL` (`--to NNNN` stops early)       |
 | `yarn db:app-role`          | Lets `zenith_app` log in with the password from `APP_DATABASE_URL`           |
@@ -141,6 +251,8 @@ including ten parallel requests with one key and with different keys.
 
 ```text
 apps/api/          Express 5 API
+apps/web/          React + MUI web app (Vite)
+e2e/               Playwright end-to-end test
 packages/db/       migration runner, seed and database admin commands
 packages/shared/   DTO schemas on zod/mini, shared by the API and the web app
 db/migrations/     forward-only SQL migrations
@@ -165,10 +277,15 @@ What is stubbed to save time, why, and what would ship next.
 - **Login.** There is no identity provider: tokens are minted locally, by `POST /dev/session` for the
   seeded demo subscribers in `apps/api/src/dev/mock-personas.ts` and by the `yarn token` CLI. Token
   verification is real (HS256 pinned, issuer, audience, expiry), and `/dev` is never mounted in
-  production (the config refuses to start). _Why:_ an identity provider is out of scope.
-  _Next:_ Supabase Auth / OIDC issues the tokens; the API verifies them against the provider's JWKS.
+  production (the config refuses to start). The web app's dev server signs in as Alice this way; the
+  e2e test gets a new subscriber from `POST /dev/fixtures/subscriber`. _Why:_ an identity provider is
+  out of scope. _Next:_ Supabase Auth / OIDC issues the tokens; the API verifies them against the
+  provider's JWKS.
 - **Rate limiting** is not implemented yet. _Why:_ not required by the brief. _Next:_ per-IP and
   per-principal limits backed by a shared store (Redis).
+- **Web vitals in the lab only.** INP is measured in the browser and read with `?vitals-debug`; no
+  reading is sent from real users. _Why:_ no analytics backend in scope. _Next:_ send each reading with
+  `sendBeacon` to an analytics endpoint and watch the 75th percentile.
 - **No hosted deployment or database.** _Why:_ confirmed as optional by the reviewers. _Next:_ a staging
   deploy with a hosted Supabase project.
 - **Billing.** Accepting an offer changes only our database: the discount is recorded, the plan or the
