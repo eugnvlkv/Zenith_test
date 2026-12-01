@@ -112,7 +112,7 @@ tenant-isolation commit makes both structural:
 1. **Postgres enforces the tenant.** The API connects as `zenith_app`: not the table owner, no
    superuser, no `BYPASSRLS`. Row-level security is enabled and forced on every tenant table and shows
    only the rows of the merchant set for the current transaction. With no tenant set, a query sees no
-   rows and a write fails. See `db/migrations/0002_tenant_isolation.sql` and
+   rows, an insert fails and an update changes nothing. See `db/migrations/0002_tenant_isolation.sql` and
    `apps/api/tests/tenancy.int.test.ts`.
 2. **One way to reach the database.** `db.withTenant(principal, fn)` opens a transaction and sets the
    tenant from the verified token with `set_config(..., true)`. The value lasts for that transaction

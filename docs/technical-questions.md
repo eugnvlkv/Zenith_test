@@ -118,7 +118,8 @@ on `subscription_discounts`: one discount per cancellation attempt.
 **Client retries, as implemented** for accept and confirm, in one transaction:
 
 1. A transaction-level advisory lock for the subscriber: their commands run one at a time. A duplicate
-   waits, at most 2 s, then gets `409 request-in-progress` with `Retry-After`.
+   waits for the first to commit and then replays its response (step 2); one still waiting after 2 s
+   (`lock_timeout`) gets `409 request-in-progress` with `Retry-After`.
 2. Look up the key. The same fingerprint (method, route, attempt, validated body) returns the stored
    response byte for byte, with `Idempotent-Replayed: true`; another request with the key is a `422`.
 3. Otherwise lock the subscription and the attempt, run the state machine, apply the effect and insert

@@ -4,15 +4,16 @@ The brief asks me to pick the part of this task I built most with an AI agent, a
 agent produced, what I rejected or rewrote, and how I proved it correct before committing.
 
 An AI coding agent (Claude Code) wrote almost all of the code and docs in this repository. I picked the
-**database and data-access layer**: the migration runner, the Part 1 orders fix and tenant isolation. A
-mistake here leaks one merchant's data to another; it is where the agent wrote the most code; and its
-correctness can be checked mechanically: tests that fail on the original code, bugs put back on purpose,
-and Postgres queried directly.
+**database and data-access layer**: the migration runner, the Part 1 orders fix, tenant isolation and,
+later, the live migration of the cancellation feature. A mistake here leaks one merchant's data to
+another or loses it; it is where the agent wrote the most code; and its correctness can be checked
+mechanically: tests that fail on the original code, bugs put back on purpose, and Postgres queried
+directly.
 
 ## How I worked with the agent
 
-- One commit at a time, straight to `main`. The agent drafted a plan of 28 commits; I cut it to about 10
-  and had it explain each step as we went, instead of reading a 4,000-line plan up front.
+- One commit at a time, straight to `main`. The agent drafted a plan of 28 commits; I cut it to 10 (a docs
+  commit and a fix later made it 12) and had it explain each step as we went, instead of reading a 4,000-line plan up front.
 - The agent wrote the code in the working tree, ran the checks and the proofs below, and reported the
   results. It kept a local, uncommitted log of commands, outputs and rejected attempts; this file is
   written from that log and from our conversation, and the Reproduce section shows how to rerun the
@@ -20,7 +21,8 @@ and Postgres queried directly.
 - I read the changes and the results, asked the agent to explain them (the runner, the schema, the
   cursor, each fix, the mutation check) and challenged claims I doubted. I made every commit and push
   myself; the agent never ran a git command that writes history.
-- CI reruns the checks on every push. All five commits so far are green.
+- CI reruns the checks on every push; every run up to `4ca4ae3` passed (ten pushes; one carried two
+  commits).
 - I dropped tooling I could not justify (an npm install-script policy, actionlint in CI) and replaced npm
   with Yarn 4.
 
@@ -37,7 +39,8 @@ and Postgres queried directly.
   [apps/api/src/repositories/orders.ts](apps/api/src/repositories/orders.ts),
   [apps/api/tests/orders.int.test.ts](apps/api/tests/orders.int.test.ts),
   [docs/part1-bugfixes.md](docs/part1-bugfixes.md).
-- **Tenant isolation** (`0526d81`): the runtime role and RLS on all five tables, `yarn db:app-role`,
+- **Tenant isolation** (`0526d81`): the runtime role and RLS on the five tables of the time (0007 later put its four tables under
+  the same rules), `yarn db:app-role`,
   `db.withTenant`, the ESLint guards and 15 tests.
   [db/migrations/0002_tenant_isolation.sql](db/migrations/0002_tenant_isolation.sql),
   [apps/api/src/db/index.ts](apps/api/src/db/index.ts), [eslint.config.js](eslint.config.js),
@@ -45,11 +48,19 @@ and Postgres queried directly.
   [apps/api/tests/with-tenant.int.test.ts](apps/api/tests/with-tenant.int.test.ts).
 - **Order list indexes** (`0526d81`): migrations 0003–0005 and their measurement in
   [db/perf/](db/perf/README.md).
+- **The live migration of the cancellation feature** (`3182d5c` expand and backfill, `4ca4ae3` contract):
+  migrations 0006–0011 split by the locks they take, a capture trigger for the writes of the running v1,
+  a resumable backfill with a parity check, the contract with a parity gate inside its transaction, and a
+  test that runs the whole migration on a copy of "production v1" while v1 keeps writing.
+  [docs/part2-migrations.md](docs/part2-migrations.md),
+  [packages/db/src/backfill.ts](packages/db/src/backfill.ts),
+  [db/migrations/0011_cancellation_contract.sql](db/migrations/0011_cancellation_contract.sql),
+  [packages/db/tests/live-migration.int.test.ts](packages/db/tests/live-migration.int.test.ts).
 
 ## What I rejected or rewrote
 
 Most catches came from tools, tests and reviewer agents rather than from my own reading; the table says
-who caught each one. Before the K2 commit (the runner and the API skeleton), an independent reviewer
+who caught each one. Before `95204a9` (the runner and the API skeleton), an independent reviewer
 agent read it, and eight verifier agents, one per finding, tried to refute the findings.
 
 | Agent output                                                                                                                                                                                                                     | Caught by                                                                                                   | What changed                                                                                                                                                                          |
@@ -67,6 +78,18 @@ agent read it, and eight verifier agents, one per finding, tried to refute the f
 | "Only one statement is allowed, so `; DROP TABLE` is impossible" as the reason the injection is fixed                                                                                                                            | my question                                                                                                 | The reason is that values travel separately from the SQL text. The extended protocol's one-statement limit is only a side effect, and validation is a second layer                    |
 | A unit-test fake database without `withTenant`                                                                                                                                                                                   | typecheck (TS2741)                                                                                          | A stub that always rejects, so a unit test can never reach data                                                                                                                       |
 | The first draft of the 1M-order perf seed: an int4 overflow, and dates in insertion order that would leave the "one year deep" page empty                                                                                        | the agent's own re-check, before running it                                                                 | bigint arithmetic; dates spread over two years                                                                                                                                        |
+
+The live migration was reviewed the same way: two reviewer agents for the expand step, and nine agents
+(four reviewers, a skeptic for each, a completeness critic) for the contract step.
+
+| Agent output                                                                                                                                               | Caught by                                          | What changed                                                                      |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------- |
+| The capture trigger recorded a cancellation that v1 submitted twice (a moved `canceled_at`) as a second row                                                | reviewer agent, expand step                        | The trigger moves the recorded attempt; test added                                |
+| The backfill and parity, run by a role that does not bypass row-level security, saw no rows and reported "done, 0/0/0"                                     | reviewer agent, expand step                        | They set `row_security = off`, so such a role gets an error; test added           |
+| The migrations waited 5 s for a lock, longer than the API's 2 s, so requests queued behind a waiting DDL would fail first                                  | reviewer agent, expand step                        | 1 s, with retries                                                                 |
+| The contract's gate ran with row-level security on: a table owner without `BYPASSRLS` would count 0/0/0 and drop the column                                | reviewer agent and two skeptics, who reproduced it | `row_security = off` in the migration; test added                                 |
+| Parity and the gate compared reasons on legacy rows only, so a reason v1 wrote onto a v2 cancellation while the trigger was down would be dropped silently | reviewer agent, reproduced on a throwaway database | App attempts are compared too, up to the trigger's 2000-character cap; test added |
+| The live-migration test's expand step migrated to the latest version, which would have applied the contract                                                | the agent's own check                              | `--to 0010`                                                                       |
 
 ## How it was proven before committing
 
@@ -142,6 +165,19 @@ throwaway database:
 
 There are also 8 unit tests for file names, the no-transaction header, checksums and load order.
 
+### Live migration
+
+- **[live-migration.int.test.ts](packages/db/tests/live-migration.int.test.ts)** (13 tests) builds a copy
+  of production v1 in a throwaway database and runs every step while v1 keeps writing: the expand, the
+  trigger, a backfill interrupted and resumed, parity, the switch, v3 first, the contract's gate refusing
+  four problems one at a time with the runbook's repairs, the contract, then v1 and v2 failing on the
+  dropped column.
+- **[contract-release.int.test.ts](apps/api/tests/contract-release.int.test.ts)** runs the release order
+  with the real API: v3 on a database at 0010, then 0011 applied under it.
+- **Mutations:** 7 at the expand step and 15 at the contract step, each caught by its test.
+- The contract applied through its gate to the test database, which held about 700 attempts from earlier
+  runs, and to the dev database; CI applies 0001–0011 to an empty database on every push.
+
 ### Indexes (technical question Q3)
 
 `EXPLAIN (ANALYZE, BUFFERS)` of the API's own statement, run as `zenith_app` with the tenant set, on
@@ -158,9 +194,9 @@ Plans and steps: [db/perf/](db/perf/README.md).
 ### Checks and CI
 
 The process for every commit: typecheck, ESLint (type-aware) and Prettier, unit tests, build, then
-integration tests on Postgres 17. The kept output covers the tenant-isolation commit: unit 55 + 8 + 4,
-integration 36 + 7. CI ran the checks after each of the five pushes and all passed; the K5 run also
-passed the new step that lets the runtime role log in.
+integration tests on Postgres 17, and from the web commit on the Playwright test. At the last commit:
+unit 143 + 8 + 4 + 75, integration 72 + 20, e2e 1. CI ran the checks after each push up to `4ca4ae3`, ten
+in all, and all passed.
 
 ## What is not proven
 
@@ -170,16 +206,18 @@ passed the new step that lets the runtime role log in.
 - If `APP_DATABASE_URL` pointed at a superuser, RLS would be bypassed silently. The role is checked by
   the migration and by `yarn db:app-role`, not by the API at startup.
 - `FORCE ROW LEVEL SECURITY` is not exercised: locally and in CI the table owner is a superuser, which
-  bypasses RLS anyway.
-- Bugs were put back on purpose only for the Part 1 fix (four, chosen by hand). The tenant-isolation
-  layer is covered by the direct tests above, not by mutations.
+  bypasses RLS anyway. The contract's gate is tested against a role subject to RLS (`zenith_app`), not
+  against a table owner without `BYPASSRLS`.
+- Bugs were put back on purpose for the Part 1 fix (four) and the live migration (7 + 15), always
+  chosen by hand. The tenant-isolation layer is covered by the direct tests above, not by mutations.
 - The runner's concurrent runs and its `lock_timeout` retry have no tests in the repo.
 - The Supabase-specific parts (the `anon`/`authenticated` revoke, a transaction-mode pooler) are checked
   against documentation only.
 - The timings come from one laptop with a warm cache and synthetic data, for the largest tenant only.
   The buffer counts are the more robust signal.
-- Only the K2 commit (the runner and the API skeleton) had an independent agent review. The later
-  commits rely on tests, lint, the agent's own runs, my questions and CI.
+- The Part 1 fix and the tenant-isolation commit had no independent agent review; they rely on tests,
+  lint, the agent's own runs, my questions and CI. The runner, the live migration, the cancellation API
+  and the web flow had one.
 
 ## Reproduce
 
@@ -189,8 +227,8 @@ yarn typecheck && yarn lint && yarn test
 yarn test:integration
 ```
 
-`yarn setup` starts Postgres 17 in Docker, then migrates and seeds it. When this was written, there were
-55 + 8 + 4 unit tests and 36 + 7 integration tests; later commits add more.
+`yarn setup` starts Postgres 17 in Docker, then migrates and seeds it. At the last commit there are
+143 + 8 + 4 + 75 unit tests and 72 + 20 integration tests.
 
 RLS by hand, after `yarn setup`. The first command prints `0|0|0`; the second prints the tenant id,
 then `200|1`:

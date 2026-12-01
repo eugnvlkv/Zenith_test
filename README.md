@@ -4,8 +4,6 @@ A slice of a multi-tenant commerce platform where every merchant is a tenant on 
 a fixed, tenant-scoped orders endpoint and a subscription cancellation-save flow (live
 expand/contract migration, tenant-scoped idempotent API, accessible React flow).
 
-> Work in progress: this README grows with every commit.
-
 ## Requirements
 
 - Node.js 26 (see `.nvmrc`)
@@ -64,7 +62,8 @@ Every merchant shares the same tables, so isolation is enforced by Postgres, not
   `BYPASSRLS`. The owner connection (`DATABASE_URL`) is used only by the database tooling
   (`yarn db:*`).
 - Row-level security on every tenant table shows only the rows of the merchant (or subscriber) set for
-  the current transaction. With nothing set, queries see no rows and writes fail.
+  the current transaction. With nothing set, queries see no rows, inserts fail and updates change
+  nothing.
 - `db.withTenant(principal, fn)` is the API's only way to query data: one transaction, tenant from the
   verified token, set for that transaction only. (The readiness check runs a fixed `SELECT 1`.)
 - ESLint rejects a `query()` call with SQL built inline from strings, and any `pg` import in
@@ -168,8 +167,9 @@ offers, and either accepts one or confirms with an optional reason.
   follows the OS setting, and axe finds no WCAG 2.2 A/AA violation.
 - **Core Web Vital: INP**, measured with `web-vitals` (open the page with `?vitals-debug`: each reading
   goes to the console). The e2e test prints it on every run.
-- **Bundle.** The steps of the flow are a separate chunk, fetched once the page is idle; `web-vitals`
-  loads only with the debug flag; MUI is imported per component; system fonts, no web fonts.
+- **Bundle.** The steps of the flow are a separate chunk, prefetched 1 s after the summary loads or when
+  the pointer or the focus reaches "Cancel subscription"; `web-vitals` loads only with the debug flag;
+  MUI is imported per component; system fonts, no web fonts ([PERF.md](PERF.md)).
 
 #### Try it in the browser
 
@@ -218,8 +218,28 @@ location.reload();
 - **Keyboard and screen reader.** The focus moves to each new screen's heading, and VoiceOver reads
   each offer's terms with its button.
 
-## Verification and technical questions
+## Key decisions
 
+| Decision                                                                                                                                                                   | Why                                                                                                                                                                                                                  | Trade-off                                                                                                                                                                                                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tenant isolation in the database.** Row-level security on every tenant table, a runtime role that cannot bypass it, and `db.withTenant()` as the only way to query.      | A forgotten `WHERE merchant_id` (the Part 1 leak) no longer leaks: with no tenant set a query sees no rows, and the pool is private to `src/db`.                                                                     | Every request is a transaction with `set_config`. RLS does not stop SQL injection that calls `set_config`, and a superuser bypasses it, so constant SQL and the runtime role still matter ([SECURITY.md](SECURITY.md)).   |
+| **Raw `pg` with constant, parameterised SQL**, no ORM.                                                                                                                     | Full control of what Postgres runs: keyset pagination on the measured indexes, `FOR NO KEY UPDATE` row locks, advisory locks, predicates that work with RLS. ESLint rejects SQL built from strings inside `query()`. | More SQL by hand; row types are declared, not checked at runtime; the lint rule only sees SQL built inside the call.                                                                                                      |
+| **A live expand/contract migration** with a capture trigger and a parity gate, on a small forward-only runner.                                                             | `subscriptions` is in use: no downtime, and every v1 cancellation is checked: `yarn db:parity` before the contract, and the gate inside 0011 refuses to drop the column while one is missing.                        | Four releases instead of one, and a trigger and a backfill to operate. A 200-line runner instead of Flyway or Atlas; in a team I would use one of them, or pgroll ([docs/part2-migrations.md](docs/part2-migrations.md)). |
+| **Idempotency keys in Postgres**, written in the same transaction as the effect, behind a per-subscriber advisory lock, with `UNIQUE (source_attempt_id)` as the backstop. | A retry can never apply a discount twice or get a different answer, and a failed request leaves no key behind.                                                                                                       | Every accept and confirm writes a key row and serialises the subscriber's commands; keys are not purged yet (no job runner).                                                                                              |
+| **Offers are a snapshot**, re-checked under a lock at accept.                                                                                                              | The subscriber gets exactly the terms they saw, and nothing that became wrong in between (plan, price, status) is applied.                                                                                           | A stale offer is refused with `409` and the page re-reads; a new start works the offers out again.                                                                                                                        |
+| **One state machine for the web flow**, with the optimistic accept built from the server's preview.                                                                        | Impossible combinations of loading and error flags cannot be represented; rollback means "stop showing the projection", and the browser does no money maths.                                                         | More modelling up front than `useState` flags; confirm is deliberately not optimistic.                                                                                                                                    |
+| **CI: a static gate first**, the database jobs after it, throwaway credentials written in the workflow.                                                                    | The cheap deterministic check (typecheck first) runs before anything needs a database, and pull requests from forks get a working database without secrets.                                                          | The database jobs wait for the static job; the CI database must never hold real data ([docs/part3-ci-debug.md](docs/part3-ci-debug.md)).                                                                                  |
+
+## Documents
+
+- [docs/part1-bugfixes.md](docs/part1-bugfixes.md): Part 1, every bug with its impact, fix and regression
+  test.
+- [docs/part2-migrations.md](docs/part2-migrations.md): Part 2, the live migration's ordered steps, locks,
+  rollback and repairs.
+- [docs/part3-ci-debug.md](docs/part3-ci-debug.md): Part 3, the failed pipeline's two root causes and the
+  corrected workflow.
+- [SECURITY.md](SECURITY.md) and [PERF.md](PERF.md): Part 5.
+- [docs/part6-data-and-rollback.md](docs/part6-data-and-rollback.md) and [ON-CALL.md](ON-CALL.md): Part 6.
 - [VERIFICATION.md](VERIFICATION.md): the part built most with an AI agent (the database and data-access
   layer), what the agent produced, what I rejected or rewrote, and how it was proven before each commit.
 - [docs/technical-questions.md](docs/technical-questions.md): answers to Q3, Q5 and Q6.
@@ -286,8 +306,10 @@ What is stubbed to save time, why, and what would ship next.
 - **Web vitals in the lab only.** INP is measured in the browser and read with `?vitals-debug`; no
   reading is sent from real users. _Why:_ no analytics backend in scope. _Next:_ send each reading with
   `sendBeacon` to an analytics endpoint and watch the 75th percentile.
-- **No hosted deployment or database.** _Why:_ confirmed as optional by the reviewers. _Next:_ a staging
-  deploy with a hosted Supabase project.
+- **No hosted deployment or database**, so no backups, alerting or deploy pipeline run. _Why:_ confirmed
+  as optional by the reviewers. _Next:_ a staging deploy with a hosted Supabase project, point-in-time
+  recovery and nightly dumps ([Part 6](docs/part6-data-and-rollback.md)), alerts on the 5xx rate
+  ([ON-CALL.md](ON-CALL.md)).
 - **Billing.** Accepting an offer changes only our database: the discount is recorded, the plan or the
   pause changes; nothing is charged and a downgrade is not prorated. _Why:_ no payment provider in
   scope. _Next:_ an outbox row in the same transaction, sent to the provider with its own idempotency

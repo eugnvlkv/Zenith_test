@@ -1,7 +1,8 @@
 # CI: a cheap deterministic gate first; jobs that need a database depend on it.
+# Why it is shaped like this: docs/part3-ci-debug.md.
 #
-# The Postgres credentials below are NOT secrets, on purpose: the service database lives for one job,
-# listens only on the runner and holds test data. GitHub passes no secrets to workflows triggered from
+# The Postgres credentials below are NOT secrets, on purpose: the service database lives for one job
+# on that job's runner and holds only test data. GitHub passes no secrets to workflows triggered from
 # forks (or by Dependabot), so a secret here would break exactly those pull requests.
 name: CI
 
